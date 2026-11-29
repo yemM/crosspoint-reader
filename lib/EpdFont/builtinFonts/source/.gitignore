@@ -2,6 +2,9 @@
 # Fonts like NotoSansCJK are downloaded on demand by build-sd-fonts.py.
 *
 !.gitignore
+!CourierPrime/
+!CourierPrime/CourierPrime-Regular.ttf
+!CourierPrime/OFL.txt
 !NotoSerif/
 !NotoSerif/**
 !NotoSans/

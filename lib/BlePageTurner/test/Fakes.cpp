@@ -96,6 +96,7 @@ bool end(const uint32_t timeoutMs) {
     fake::theHost.heap = theRadio.heapBeforeBegin;
   theRadio.running = false;
   theRadio.connected = false;
+  theRadio.planArmed = false;
   theRadio.stopping = !theRadio.endResult;
   return theRadio.endResult;
 }
@@ -128,6 +129,8 @@ bool armBondedReconnect(uint8_t policy, const char* addr) {
   theRadio.armedPick = policy;
   theRadio.armedAddr = addr;
   theRadio.events.emplace_back("arm");
+  if (theRadio.planArmed || theRadio.connected) return false;
+  theRadio.planArmed = theRadio.armResult;
   return theRadio.armResult;
 }
 Peer linked() { return theRadio.connected ? Peer{theRadio.addr.c_str(), theRadio.name.c_str()} : Peer{"", ""}; }
@@ -139,7 +142,11 @@ bool connect(const char* addr) {
   theRadio.connects.emplace_back(addr);
   return theRadio.connectResult;
 }
-void disconnect() { theRadio.connected = false; }
+void disconnect() {
+  theRadio.connected = false;
+  theRadio.planArmed = false;
+  theRadio.events.emplace_back("disconnect");
+}
 void forget(const char* addr) { theRadio.forgotten.emplace_back(addr); }
 bool takeConnectFailure(char*, size_t) { return false; }
 uint8_t bondCount() { return static_cast<uint8_t>(theRadio.bonds.size()); }

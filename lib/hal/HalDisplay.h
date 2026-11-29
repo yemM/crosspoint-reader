@@ -52,6 +52,15 @@ class HalDisplay {
                             bool fromProgmem = false) const;
 
   void displayBuffer(RefreshMode mode = RefreshMode::FAST_REFRESH, bool turnOffScreen = false);
+  // Fast differential refresh of one panel-memory rectangle (x and w multiples of 8). Drivers
+  // without a windowed path, or without a valid baseline, refresh the whole panel instead.
+  void displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen = false);
+  // Typing mode: fast refreshes may use a shorter waveform that ghosts more; panels without one
+  // ignore it.
+  void setTypingMode(bool enabled);
+  // Clears the ghosting typing mode left in a panel-memory rectangle, without a flash. False when
+  // nothing was refreshed: no such pass, no valid baseline, or inverted output.
+  bool settleWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen = false);
   // Non-blocking refresh (shadow-free): starts the panel waveform and returns
   // while the panel refreshes on its own. The framebuffer must stay untouched
   // until waitRefreshComplete(), and the caller must rebuild the differential

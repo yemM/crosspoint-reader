@@ -33,7 +33,7 @@ struct Heap {
 };
 
 // The saved settings. ConfigJson reads and writes them under the keys blePageTurnerEnabled,
-// blePick, blePeerAddr, blePeerName, blePrevKeyUsage, bleNextKeyUsage and bleRemotes.
+// blePick, blePeerAddr, blePeerName, blePrevKeyUsage, bleNextKeyUsage, bleRemotes and bleKeyboardAddr.
 struct Config {
   uint8_t enabled = 0;
   uint8_t pick = 1;  // 1: the first remote to come up; 0: the chosen remote first
@@ -45,6 +45,9 @@ struct Config {
   // Per-remote button tables (BleKeyBinding.h).
   RemoteTable remotes[kMaxRemotes] = {};
   uint8_t remoteCount = 0;
+  // The device that typed letters in the writer: a keyboard. The writer links it even when another
+  // remote is chosen; Home and books do not keep the radio up for it. Empty when none.
+  char keyboardAddr[18] = "";
 };
 
 // HID usages of the decoded key path. Keyboard page (0x07): Left 0x50, Right 0x4F, Page Up
@@ -93,7 +96,7 @@ enum class Why : uint8_t {
   Ok,
   Off,             // the user turned the page turner off
   NotReading,      // no book in front
-  NoBond,          // no remote chosen: nothing the radio could link to
+  NoBond,          // no remote chosen for this screen (the writer's keyboard counts only in the writer)
   PageNotShown,    // the book has not painted its page yet
   Indexing,        // the book still builds its index and needs the heap
   BuildNeedsHeap,  // a starved chapter build stopped the radio until its page is shown
@@ -130,8 +133,9 @@ struct Host {
 };
 
 // Home is the first screen after boot with its first frame up; only a build with the S3 profile
-// (RadioPolicy.h) lets the radio start there.
-enum class Where : uint8_t { Elsewhere, Reader, PairingScreen, Home };
+// (RadioPolicy.h) lets the radio start there. Writer is the writer's document list or editor with its
+// first frame up: the radio serves a keyboard there and its keys go to popKeyboardKey().
+enum class Where : uint8_t { Elsewhere, Reader, PairingScreen, Home, Writer };
 
 // Host -> module, once per main-loop pass.
 struct Scene {
@@ -152,9 +156,9 @@ void requestConnect();
 bool tick(const Scene& scene);
 // False: the radio is still stopping (or a start is in flight); call again next pass before
 // changing screens. endTimeoutMs: how long the SDK may wait for the stack to stop this call.
-// nextIsReader: the screen about to come is a book. A radio that came up at Home (S3 profile) is kept for
-// it, so the book finds the stack already in and the heap Home had.
-bool beforeScreenChange(uint32_t endTimeoutMs = 0, bool nextIsReader = false);
+// nextUsesRadio: the screen about to come is a book or the writer. A radio that came up at Home (S3
+// profile) is kept for it, so that screen finds the stack already in and the heap Home had.
+bool beforeScreenChange(uint32_t endTimeoutMs = 0, bool nextUsesRadio = false);
 // Stops the radio now, waiting up to timeoutMs: a start in flight is cancelled or let finish, then
 // the stack stops. False: it did not stop in time. Main loop. A host that covers the page with a
 // sheet calls it first, and reports the book as Elsewhere while the sheet is up.
@@ -185,7 +189,7 @@ struct Status {
   bool connected;
   bool connecting;
   bool idleStopped;     // stopped for idleness, until a key or the user starts it again
-  bool readerDeferred;  // the book's start was refused for memory
+  bool readerDeferred;  // the book's or the writer's start was refused for memory
 };
 Status status();
 // Why the radio may not be on at the last tick (Ok: it may), from radioVerdict.
@@ -200,6 +204,19 @@ enum class LinkNote : uint8_t { None, Connecting, Failed, Connected, LowMemory }
 LinkNote linkNote();
 // A page turn was applied in the book: a Failed note gives the title back. Main loop.
 void acknowledgeLinkNote();
+
+// --- Writer ----------------------------------------------------------------------
+// One key press of the linked keyboard: HID usage (keyboard page 0x07) and modifier byte.
+struct KeyboardKey {
+  uint8_t usage;
+  uint8_t mods;
+};
+// The next key press while the writer is in front (Where::Writer). Main loop. False when none.
+// Three different letters from a device without a button table record it as Config::keyboardAddr.
+bool popKeyboardKey(KeyboardKey& key);
+// True once after popKeyboardKey() recorded the linked device as Config::keyboardAddr: the host
+// saves the Config. Main loop.
+bool takeKeyboardLearned();
 
 // --- Settings screen -------------------------------------------------------------
 struct Peer {
@@ -220,7 +237,8 @@ void scan(uint32_t durationMs);
 // pairing that fails leaves the choice as it was.
 bool pair(const char* addr, const char* name);
 void disconnect();
-// Forgets the bond, its button table and, if it was the chosen remote, the choice.
+// Forgets the bond, its button table and, if it was the chosen remote or the writer's keyboard,
+// that record.
 // True when the Config changed (the host saves it).
 bool forget(const char* addr);
 uint8_t bondCount();

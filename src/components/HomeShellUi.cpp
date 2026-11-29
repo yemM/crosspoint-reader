@@ -6,14 +6,18 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <iterator>
+#include <tuple>
 #include <utility>
 
 #include "MappedInputManager.h"
 #include "UITheme.h"
+#include "WriterAvailability.h"
 #include "icons/blocks.h"
 #include "icons/book.h"
 #include "icons/folder.h"
 #include "icons/library.h"
+#include "icons/notebookPen.h"
 #include "icons/settings2.h"
 #include "icons/transfer.h"
 #include "util/BookProgress.h"
@@ -284,10 +288,14 @@ void HomeShellUi::drawCoverGrid(UiScreen& screen, const fui::Rect body) {
 }
 
 void HomeShellUi::drawTabs(UiScreen& screen, fui::Rect rect) {
-  static constexpr const uint8_t* ICONS[] = {FolderIcon, LibraryIcon, BlocksIcon, TransferIcon, Settings2Icon};
+  static constexpr const uint8_t* ICONS[] = {FolderIcon,   LibraryIcon,     BlocksIcon,
+                                             TransferIcon, NotebookPenIcon, Settings2Icon};
+  static_assert(std::size(ICONS) == std::tuple_size_v<decltype(tabItems)>);
   int count = 0;
-  for (int i = 0; i < 5; ++i) {
+  for (int i = 0; i < static_cast<int>(std::size(ICONS)); ++i) {
     if (i == 2 && !hasOpds) continue;
+    if (i == 4 && !WRITER_AVAILABLE) continue;
+    tabIcons[count] = ICONS[i];
     auto& tab = tabItems[count];
     tab.value = books->size() + count;
     tab.selected = selected == tab.value;
@@ -304,8 +312,8 @@ void HomeShellUi::drawTabs(UiScreen& screen, fui::Rect rect) {
   tabs.iconPainter = [](fui::DrawTarget&, fui::Rect iconRect, const fui::TabItem& tab, uint8_t, void* user) {
     const auto& self = *static_cast<HomeShellUi*>(user);
     const int index = tab.value - static_cast<int>(self.books->size());
-    const int icon = !self.hasOpds && index >= 2 ? index + 1 : index;
-    self.renderer.drawIcon(ICONS[icon], iconRect.x, iconRect.y, iconRect.width);
+    if (index < 0 || index >= static_cast<int>(self.tabIcons.size())) return false;
+    self.renderer.drawIcon(self.tabIcons[index], iconRect.x, iconRect.y, iconRect.width);
     return true;
   };
   // No pill fill; the underline marks the selected tab.

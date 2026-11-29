@@ -33,6 +33,7 @@
 #include "util/BmpViewerActivity.h"
 #include "util/FrontlightPanelActivity.h"
 #include "util/FullScreenMessageActivity.h"
+#include "writer/WriterBrowserActivity.h"
 
 static portMUX_TYPE activityManagerSpinlock = portMUX_INITIALIZER_UNLOCKED;
 
@@ -153,7 +154,8 @@ void ActivityManager::loop() {
     // The page turner's radio gives its heap back before the next screen allocates. Its teardown
     // can span loop passes and runs outside the render lock.
     if (pendingAction != PendingAction::ReplaceForSleep &&
-        !bleturner::beforeScreenChange(0, pendingActivity && pendingActivity->isReaderActivity())) {
+        !bleturner::beforeScreenChange(
+            0, pendingActivity && (pendingActivity->isReaderActivity() || pendingActivity->acceptsKeyboardInput()))) {
       return;
     }
     if (pendingAction == PendingAction::Pop) {
@@ -324,6 +326,15 @@ void ActivityManager::goToPlugins(bool showOpds) {
   replaceActivity(std::make_unique<PluginCatalogActivity>(renderer, mappedInput, showOpds, /*rootMode=*/true));
 }
 
+void ActivityManager::goToWriter() {
+  auto activity = makeUniqueNoThrow<WriterBrowserActivity>(renderer, mappedInput);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: writer browser");
+    return;
+  }
+  replaceActivity(std::move(activity));
+}
+
 void ActivityManager::goToReader(std::string path, const bool allowFastInitialRefresh) {
   if (path.empty()) {
     goToFileBrowser("/");
@@ -369,6 +380,8 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool cleanInitialRefr
       initialMenuItem = HomeMenuItem::OPDS_BROWSER;
     } else if (activityName == "CrossPointWebServer") {
       initialMenuItem = HomeMenuItem::FILE_TRANSFER;
+    } else if (activityName == "WriterBrowser") {
+      initialMenuItem = HomeMenuItem::WRITER;
     } else if (activityName == "Settings" || activityName == "SettingsList") {
       initialMenuItem = HomeMenuItem::SETTINGS_MENU;
     }
@@ -425,6 +438,11 @@ bool ActivityManager::remoteClick(const RemoteButton button) {
 
 bool ActivityManager::isForegroundHomeShown() const {
   return pendingAction == PendingAction::None && currentActivity && currentActivity->name == "Home" &&
+         paintedVisit.load(std::memory_order_acquire) == screenVisit;
+}
+
+bool ActivityManager::isForegroundWriterShown() const {
+  return pendingAction == PendingAction::None && currentActivity && currentActivity->acceptsKeyboardInput() &&
          paintedVisit.load(std::memory_order_acquire) == screenVisit;
 }
 

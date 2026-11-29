@@ -69,7 +69,7 @@ TEST_F(TickTest, HomeNeverStartsTheRadioInTheX3Profile) {
   s.pageShown = true;
   for (int i = 0; i < 3; ++i) pass(s);
   EXPECT_EQ(radio().creates, 0u);
-  EXPECT_FALSE(bleturner::beforeScreenChange(0, /*nextIsReader=*/true) && radio().running);
+  EXPECT_FALSE(bleturner::beforeScreenChange(0, /*nextUsesRadio=*/true) && radio().running);
 }
 
 TEST_F(TickTest, StartsOnceTheBookShowsItsPageAndOncePerVisit) {
@@ -625,6 +625,189 @@ TEST_F(TickTest, HoldsHeapWhileTheRadioOwnsOrAsksForIt) {
   EXPECT_TRUE(bleturner::holdsHeap()) << "running";
   config.enabled = 0;
   EXPECT_FALSE(bleturner::holdsHeap()) << "switched off in settings: the book stops deferring at once";
+}
+
+// --- The writer --------------------------------------------------------------------
+
+Scene writing(const uint32_t visit = 1) {
+  Scene s{};
+  s.where = bleturner::Where::Writer;
+  s.visit = visit;
+  s.pageShown = true;
+  return s;
+}
+
+TEST_F(TickTest, WriterStartsTheRadioOnceItShows) {
+  Scene s = writing();
+  s.pageShown = false;
+  pass(s);
+  EXPECT_EQ(radio().creates, 0u);
+  pass(writing());
+  EXPECT_TRUE(radio().running);
+  EXPECT_EQ(radio().creates, 1u);
+}
+
+TEST_F(TickTest, WriterNeedsAChosenKeyboard) {
+  config.peerAddr[0] = '\0';
+  pass(writing());
+  EXPECT_EQ(radio().creates, 0u);
+}
+
+TEST_F(TickTest, WriterKeepsTheRadioUpWithNothingLinked) {
+  pass(writing());
+  ASSERT_TRUE(radio().running);
+  pass(writing());
+  radio().now += 600000;
+  pass(writing());
+  EXPECT_TRUE(radio().running);
+  EXPECT_FALSE(bleturner::status().idleStopped);
+}
+
+TEST_F(TickTest, WriterTakesOnlyPressesQueuedAfterItShowed) {
+  pass(writing());
+  ASSERT_TRUE(radio().running);
+  radio().keys.push_back({0x04, 0, true});  // typed before the writer served the radio
+  pass(writing());
+  radio().keys.push_back({0x05, 0x02, true});
+  radio().keys.push_back({0x06, 0, false});
+  pass(writing());
+  bleturner::KeyboardKey key{};
+  ASSERT_TRUE(bleturner::popKeyboardKey(key));
+  EXPECT_EQ(key.usage, 0x05);
+  EXPECT_EQ(key.mods, 0x02);
+  EXPECT_FALSE(bleturner::popKeyboardKey(key)) << "a release is not a press";
+  EXPECT_TRUE(host().delivered.empty()) << "keys never turn pages in the writer";
+}
+
+TEST_F(TickTest, WriterRearmsTheReconnectBeforeTheSdkWindowCloses) {
+  pass(writing());
+  ASSERT_TRUE(radio().running);
+  pass(writing());
+  EXPECT_EQ(radio().armCalls, 1u);
+  radio().now += 99999;
+  pass(writing());
+  EXPECT_EQ(radio().armCalls, 1u);
+  radio().now += 1;
+  pass(writing());
+  EXPECT_EQ(radio().armCalls, 2u) << "a keyboard that sleeps past 120 s must still be heard";
+  // The pass ends: disconnect, arm, poll.
+  ASSERT_GE(radio().events.size(), 3u);
+  EXPECT_EQ(radio().events[radio().events.size() - 3], "disconnect") << "the spent plan is cleared first";
+  EXPECT_EQ(radio().events[radio().events.size() - 2], "arm");
+  EXPECT_TRUE(radio().planArmed) << "so the new plan is accepted";
+  link("Corne");
+  radio().now += 200000;
+  pass(writing());
+  EXPECT_EQ(radio().armCalls, 2u) << "a linked keyboard needs no scan";
+}
+
+TEST_F(TickTest, WriterRecordsTheDeviceThatTypesThreeLettersAsItsKeyboard) {
+  pass(writing());
+  pass(writing());
+  link("Corne");
+  bleturner::KeyboardKey key{};
+  for (const uint8_t usage : {0x50, 0x04, 0x04, 0x08}) {  // Left, a, a, e: a page turner may send these
+    radio().keys.push_back({usage, 0, true});
+    ASSERT_TRUE(bleturner::popKeyboardKey(key));
+    EXPECT_EQ(key.usage, usage);
+  }
+  EXPECT_STREQ(config.keyboardAddr, "");
+  EXPECT_FALSE(bleturner::takeKeyboardLearned());
+  radio().keys.push_back({0x1D, 0, true});
+  ASSERT_TRUE(bleturner::popKeyboardKey(key));
+  EXPECT_STREQ(config.keyboardAddr, "7d:de:5c:bd:ae:ca");
+  EXPECT_TRUE(bleturner::takeKeyboardLearned());
+  EXPECT_FALSE(bleturner::takeKeyboardLearned()) << "the host saves once";
+  radio().keys.push_back({0x05, 0, true});
+  ASSERT_TRUE(bleturner::popKeyboardKey(key));
+  EXPECT_FALSE(bleturner::takeKeyboardLearned()) << "already recorded";
+}
+
+TEST_F(TickTest, WriterNeverRecordsARemoteWithAButtonTable) {
+  pass(writing());
+  pass(writing());
+  link("BOOX Keypage");  // built-in table
+  bleturner::KeyboardKey key{};
+  for (uint8_t usage = 0x04; usage <= 0x1D; ++usage) {
+    radio().keys.push_back({usage, 0, true});
+    ASSERT_TRUE(bleturner::popKeyboardKey(key));
+  }
+  EXPECT_STREQ(config.keyboardAddr, "");
+  EXPECT_FALSE(bleturner::takeKeyboardLearned());
+}
+
+TEST_F(TickTest, WriterLinksItsKeyboardWhenAPageTurnerIsChosen) {
+  std::strcpy(config.keyboardAddr, "11:22:33:44:55:66");
+  pass(writing());
+  pass(writing());
+  EXPECT_EQ(radio().armedAddr, "11:22:33:44:55:66");
+  config.peerAddr[0] = '\0';
+  pass(writing(2));
+  pass(writing(2));
+  EXPECT_TRUE(radio().running) << "a known keyboard is enough for the writer";
+}
+
+TEST_F(TickTest, BooksDoNotStartTheRadioForTheWritersKeyboard) {
+  std::strcpy(config.keyboardAddr, config.peerAddr);
+  pass(fake::reading());
+  pass(fake::reading());
+  EXPECT_EQ(radio().creates, 0u);
+  EXPECT_EQ(bleturner::why(), bleturner::Why::NoBond);
+  EXPECT_EQ(bleturner::linkNote(), bleturner::LinkNote::None);
+  pass(writing(2));
+  EXPECT_TRUE(radio().running) << "the writer still links it";
+}
+
+TEST_F(TickTest, ALinkedKeyboardDoesNotKeepTheRadioUpInABook) {
+  running();
+  link("Corne");
+  std::strcpy(config.keyboardAddr, config.peerAddr);
+  pass(fake::reading());  // the idle clock starts here
+  radio().now += 29999;
+  pass(fake::reading());
+  EXPECT_TRUE(radio().running);
+  radio().now += 1;
+  pass(fake::reading());
+  EXPECT_FALSE(radio().running);
+  EXPECT_TRUE(bleturner::status().idleStopped);
+}
+
+TEST_F(TickTest, WriterKeepsItsKeyboardLinkedOnEntry) {
+  std::strcpy(config.keyboardAddr, config.peerAddr);
+  pass(writing());
+  link("Corne");
+  pass(writing());
+  EXPECT_TRUE(radio().connected);
+  for (const auto& event : radio().events) EXPECT_NE(event, "disconnect");
+}
+
+TEST_F(TickTest, ForgettingADeviceRestartsItsLetterCount) {
+  pass(writing());
+  pass(writing());
+  link("Corne");
+  bleturner::KeyboardKey key{};
+  for (const uint8_t usage : {0x04, 0x05}) {
+    radio().keys.push_back({usage, 0, true});
+    ASSERT_TRUE(bleturner::popKeyboardKey(key));
+  }
+  bleturner::forget("7d:de:5c:bd:ae:ca");
+  radio().keys.push_back({0x06, 0, true});
+  ASSERT_TRUE(bleturner::popKeyboardKey(key));
+  EXPECT_STREQ(config.keyboardAddr, "") << "two letters before the forget do not count";
+}
+
+TEST_F(TickTest, ForgettingTheKeyboardDropsItsRecord) {
+  std::strcpy(config.keyboardAddr, "11:22:33:44:55:66");
+  EXPECT_TRUE(bleturner::forget("11:22:33:44:55:66"));
+  EXPECT_STREQ(config.keyboardAddr, "");
+  EXPECT_STREQ(config.peerAddr, "7d:de:5c:bd:ae:ca") << "the chosen remote stays";
+}
+
+TEST_F(TickTest, KeysAreHandedOutOnlyInTheWriter) {
+  running();
+  radio().keys.push_back({0x05, 0, true});
+  bleturner::KeyboardKey key{};
+  EXPECT_FALSE(bleturner::popKeyboardKey(key));
 }
 
 }  // namespace

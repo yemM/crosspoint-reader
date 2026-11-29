@@ -57,7 +57,7 @@ TEST_F(RuntimeTest, HomeDoesNotTouchTheRadioOnTheDefaultProfile) {
   EXPECT_EQ(radio().armCalls, 0u);
   bleturner::tick(fake::reading(2));
   ASSERT_TRUE(radio().running);
-  EXPECT_TRUE(bleturner::beforeScreenChange(0, /*nextIsReader=*/true));
+  EXPECT_TRUE(bleturner::beforeScreenChange(0, /*nextUsesRadio=*/true));
   EXPECT_FALSE(radio().running);
 }
 

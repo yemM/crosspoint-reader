@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cstring>
+
 #include "BlePageTurnerJson.h"
 
 namespace bleturner {
@@ -71,6 +73,23 @@ TEST(BleConfigJsonTest, ADeviceFileLoadsAsItIsAndWritesBackTheSameKeys) {
   EXPECT_EQ(out["bleNextKeyUsage"].as<int>(), 2);
   EXPECT_TRUE(out["bleRemotes"].isNull()) << "no table, no key";
   EXPECT_EQ(out.size(), 6u);
+}
+
+TEST(BleConfigJsonTest, TheWritersKeyboardRoundTripsAndIsLeftOutWhenNone) {
+  Config c;
+  std::strcpy(c.keyboardAddr, "11:22:33:44:55:66");
+  JsonDocument file;
+  writeJson(c, file);
+  EXPECT_STREQ(file["bleKeyboardAddr"].as<const char*>(), "11:22:33:44:55:66");
+  Config loaded;
+  readJson(loaded, file.as<JsonVariantConst>());
+  EXPECT_STREQ(loaded.keyboardAddr, "11:22:33:44:55:66");
+
+  JsonDocument none;
+  writeJson(Config{}, none);
+  EXPECT_TRUE(none["bleKeyboardAddr"].isNull());
+  readJson(loaded, none.as<JsonVariantConst>());
+  EXPECT_STREQ(loaded.keyboardAddr, "") << "a file without the key has no keyboard";
 }
 
 TEST(BleConfigJsonTest, AFileFromBeforeThePageTurnerKeepsTheDefaultsAndAsksForASave) {

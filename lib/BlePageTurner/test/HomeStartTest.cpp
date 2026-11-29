@@ -63,6 +63,61 @@ TEST_F(HomeStartTest, NeedsTheRemoteOnAndChosen) {
   EXPECT_EQ(radio().creates, 0u);
 }
 
+TEST_F(HomeStartTest, HomeDoesNotStartTheRadioForTheWritersKeyboard) {
+  std::strcpy(config.keyboardAddr, config.peerAddr);
+  pass(home());
+  pass(home());
+  EXPECT_EQ(radio().creates, 0u);
+}
+
+TEST_F(HomeStartTest, ABookStopsTheRadioTheWriterKeptForItsKeyboard) {
+  std::strcpy(config.keyboardAddr, config.peerAddr);
+  Scene writer{};
+  writer.where = Where::Writer;
+  writer.visit = 1;
+  writer.pageShown = true;
+  pass(writer);
+  ASSERT_TRUE(radio().running);
+  radio().connected = true;
+  radio().addr = config.peerAddr;
+  pass(writer);
+  ASSERT_TRUE(bleturner::beforeScreenChange(0, /*nextUsesRadio=*/true));
+  ASSERT_TRUE(radio().running) << "the stack is kept for the book";
+  pass(fake::reading(2));  // the idle clock starts here
+  radio().now += 30000;
+  pass(fake::reading(2));
+  EXPECT_FALSE(radio().running);
+}
+
+TEST_F(HomeStartTest, TheWriterDropsThePageTurnerHomeLinkedOrArmed) {
+  for (const bool linked : {false, true}) {
+    SCOPED_TRACE(linked ? "linked" : "armed");
+    SetUp();
+    std::strcpy(config.keyboardAddr, "11:22:33:44:55:66");
+    pass(home());
+    pass(home());
+    ASSERT_TRUE(radio().running);
+    ASSERT_EQ(radio().armedAddr, "7d:de:5c:bd:ae:ca") << "Home arms the page turner";
+    if (linked) {
+      radio().connected = true;
+      radio().addr = config.peerAddr;
+    }
+    ASSERT_TRUE(bleturner::beforeScreenChange(0, /*nextUsesRadio=*/true));
+    Scene writer{};
+    writer.where = Where::Writer;
+    writer.visit = 2;
+    writer.pageShown = true;
+    radio().events.clear();
+    pass(writer);
+    EXPECT_FALSE(radio().connected);
+    ASSERT_GE(radio().events.size(), 2u);
+    EXPECT_EQ(radio().events[0], "disconnect") << "Home's link and plan go first";
+    EXPECT_EQ(radio().events[1], "arm");
+    EXPECT_EQ(radio().armedAddr, "11:22:33:44:55:66");
+    EXPECT_TRUE(radio().planArmed) << "the keyboard's plan is accepted";
+  }
+}
+
 TEST_F(HomeStartTest, ARefusalAtHomeNeverAsksForARestartIntoTheBook) {
   host().heap = {124752, 60000};
   for (uint32_t visit = 1; visit <= 6; ++visit) pass(home(visit));
@@ -74,9 +129,9 @@ TEST_F(HomeStartTest, ARefusalAtHomeNeverAsksForARestartIntoTheBook) {
 TEST_F(HomeStartTest, IsKeptWhenTheNextScreenIsTheBookAndStoppedForAnyOther) {
   pass(home());
   ASSERT_TRUE(radio().running);
-  EXPECT_TRUE(bleturner::beforeScreenChange(0, /*nextIsReader=*/true));
+  EXPECT_TRUE(bleturner::beforeScreenChange(0, /*nextUsesRadio=*/true));
   EXPECT_TRUE(radio().running);
-  EXPECT_TRUE(bleturner::beforeScreenChange(0, /*nextIsReader=*/false));
+  EXPECT_TRUE(bleturner::beforeScreenChange(0, /*nextUsesRadio=*/false));
   EXPECT_FALSE(radio().running);
 }
 
@@ -169,7 +224,7 @@ TEST_F(HomeStartTest, TheIdleLimitStartsOverWhenTheBookOpens) {
     pass(home());
   }
   ASSERT_TRUE(radio().running);
-  ASSERT_TRUE(bleturner::beforeScreenChange(0, /*nextIsReader=*/true));
+  ASSERT_TRUE(bleturner::beforeScreenChange(0, /*nextUsesRadio=*/true));
   int stoppedAfter = -1;
   for (int s = 1; s <= 40 && stoppedAfter < 0; ++s) {
     radio().now += 1000;

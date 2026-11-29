@@ -260,8 +260,14 @@ class GfxRenderer {
       HalDisplay::GrayscaleMode mode = HalDisplay::GrayscaleMode::Overlay) const;
   // Compatibility queries for Overlay mode.
   bool supportsAsyncGrayscaleBase() const;
-  // EXPERIMENTAL: Windowed update - display only a rectangular region
-  // void displayWindow(int x, int y, int width, int height) const;
+  // Fast refresh of one screen rectangle only; the rest of the framebuffer must match what the panel
+  // shows. Widened to byte-aligned panel columns; a pending promoted refresh repaints everything.
+  void displayWindow(int x, int y, int width, int height) const;
+  void setTypingMode(bool enabled) const { display.setTypingMode(enabled); }
+  // Clears typing-mode ghosting in one screen rectangle (widened like displayWindow), without a
+  // flash. False when nothing was refreshed (see HalDisplay::settleWindow) or a promoted refresh
+  // is pending.
+  bool settleWindow(int x, int y, int width, int height) const;
   void invertScreen() const;
   void clearScreen(uint8_t color = 0xFF) const;
   void getOrientedViewableTRBL(int* outTop, int* outRight, int* outBottom, int* outLeft) const;

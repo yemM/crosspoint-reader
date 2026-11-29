@@ -17,6 +17,12 @@ for size in ${NOTOSANS_FONT_SIZES[@]}; do
   done
 done
 
+# The writer's monospaced serif face: regular only, the editor draws plain text. Noto Sans fills the
+# characters Courier Prime lacks (combining marks, Cyrillic, U+202F, U+FFFD); those are not monospaced.
+python fontconvert.py courierprime_12_regular 12 ../builtinFonts/source/CourierPrime/CourierPrime-Regular.ttf \
+  ../builtinFonts/source/NotoSans/NotoSans-Regular.ttf --2bit --compress --zopfli > ../builtinFonts/courierprime_12_regular.h
+echo "Generated ../builtinFonts/courierprime_12_regular.h"
+
 UI_FONT_SIZES=(10 12)
 UI_FONT_STYLES=("Regular" "Bold")
 

@@ -95,5 +95,7 @@ class HomeShellUi : public UiAppHost {
   // Component styles and interaction tables stay off the render task's stack.
   freeink::ui::CoverGridProps grid;
   freeink::ui::TabBarProps tabs;
-  std::array<freeink::ui::TabItem, 5> tabItems;
+  std::array<freeink::ui::TabItem, 6> tabItems;
+  // Icon of each shown tab, in tabItems order.
+  std::array<const uint8_t*, 6> tabIcons{};
 };

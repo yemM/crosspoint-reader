@@ -1,5 +1,6 @@
 #pragma once
 
+#include <builtinFonts/courierprime_12_regular.h>
 #include <builtinFonts/notosans_12_bold.h>
 #include <builtinFonts/notosans_12_bolditalic.h>
 #include <builtinFonts/notosans_12_italic.h>

@@ -33,6 +33,13 @@ constexpr uint32_t kRetryMs = 5000;
 constexpr uint8_t kRetryLimit = 6;
 // How long a starved chapter build waits for a start to settle, and for the radio to stop.
 constexpr uint32_t kBuildReleaseTimeoutMs = 3000;
+// Inside the SDK's 120 s bonded-reconnect window, so the writer re-arms before it closes.
+constexpr uint32_t kWriterRearmMs = 100000;
+// HID usages a to z. A device without a button table that types this many different ones in the
+// writer is a keyboard: some page turners send a code or two in this range.
+constexpr uint8_t kUsageA = 0x04;
+constexpr uint8_t kUsageZ = 0x1D;
+constexpr int kKeyboardLetters = 3;
 
 // One start at a time, across tasks. Written by the starter, read while the start task
 // finishes; the task clears it last.
@@ -49,6 +56,8 @@ bool connectRequested = false;
 std::atomic<Why> startRefusal{Why::Ok};
 // The start in flight was asked for at Home (S3 profile): its heap rules differ. Set by the starter.
 std::atomic<bool> startFromHome{false};
+// The start in flight was asked for by the writer: a refusal there never asks for a restart into a book.
+std::atomic<bool> startFromWriter{false};
 // Written by the start (one at a time), read by the main loop once no start is in flight.
 Tracker heapTracker{port::restartMemo()};
 
@@ -59,6 +68,11 @@ struct Visit {
   bool attempted = false;
   bool reconnectArmed = false;
   bool manualConnect = false;
+  // The writer dropped the keys queued before it showed.
+  bool keysDrained = false;
+  // The writer dropped a link or plan left from before it showed.
+  bool linkFreed = false;
+  uint32_t reconnectArmedAtMs = 0;
   uint32_t retryAtMs = 0;
   uint8_t retries = 0;
 };
@@ -82,12 +96,33 @@ std::atomic<LinkNote> linkNoteNow{LinkNote::None};
 // Since when the radio has been up without a break in this book visit. Main loop only.
 bool noteRadioUp = false;
 uint32_t noteRadioUpSinceMs = 0;
+// popKeyboardKey() recorded a new Config::keyboardAddr the host has not saved yet. Main loop only.
+bool keyboardLearned = false;
+// The letters (bit per usage from a) the linked device typed in the writer, and its address.
+uint32_t lettersSeen = 0;
+char lettersFrom[sizeof(Config::keyboardAddr)] = "";
 
 void say(const bool error, const char* format, ...) {
   va_list args;
   va_start(args, format);
   host->log(error, format, args);
   va_end(args);
+}
+
+bool isWriterKeyboard(const char* addr) {
+  return config->keyboardAddr[0] != '\0' && strncmp(addr, config->keyboardAddr, sizeof(config->keyboardAddr)) == 0;
+}
+
+// A remote is chosen, or in the writer a keyboard is recorded. Outside the writer the writer's
+// keyboard does not count: it would keep the radio up at Home and in books without turning a page.
+bool hasBondFor(const Where where) {
+  if (where == Where::Writer) return config->peerAddr[0] != '\0' || config->keyboardAddr[0] != '\0';
+  return config->peerAddr[0] != '\0' && !isWriterKeyboard(config->peerAddr);
+}
+
+// A remote is linked, with the same rule.
+bool linkedFor(const Where where) {
+  return port::connected() && (where == Where::Writer || !isWriterKeyboard(port::linked().addr));
 }
 
 RadioInputs inputsFor(const Phase phase, const Scene& s) {
@@ -100,7 +135,7 @@ RadioInputs inputsFor(const Phase phase, const Scene& s) {
   in.storageBusy = s.storageBusy;
   in.heldForBuild = heldForBuild.load(std::memory_order_relaxed);
   in.idleStopped = radioIdleStopped.load(std::memory_order_relaxed);
-  in.hasBond = config->peerAddr[0] != '\0';
+  in.hasBond = hasBondFor(s.where);
   in.linked = true;
   return in;
 }
@@ -108,7 +143,9 @@ RadioInputs inputsFor(const Phase phase, const Scene& s) {
 RadioInputs heapInputs(const Phase phase, const Heap heap, const bool storageBusy) {
   RadioInputs in{};
   in.phase = phase;
-  in.where = startFromHome.load(std::memory_order_relaxed) ? Where::Home : Where::Elsewhere;
+  in.where = startFromHome.load(std::memory_order_relaxed)     ? Where::Home
+             : startFromWriter.load(std::memory_order_relaxed) ? Where::Writer
+                                                               : Where::Elsewhere;
   in.storageBusy = storageBusy;
   in.heap = heap;
   return in;
@@ -198,6 +235,7 @@ void finishAttempt(const bool started, const bool reportReaderFailure) {
 
 bool startSync() {
   startFromHome.store(false, std::memory_order_relaxed);
+  startFromWriter.store(false, std::memory_order_relaxed);
   radioIdleStopped.store(false, std::memory_order_relaxed);
   readerStartDeferred.store(false, std::memory_order_relaxed);
   bool expected = false;
@@ -233,7 +271,10 @@ void drainRemote() {
 void armReconnectOnce() {
   if (visit.reconnectArmed || port::stopping()) return;
   visit.reconnectArmed = true;
-  if (!port::armBondedReconnect(config->pick, config->peerAddr)) {
+  visit.reconnectArmedAtMs = port::nowMs();
+  // The writer looks for its keyboard once one is known, even when a page turner is the chosen remote.
+  const bool keyboard = lastScene.where == Where::Writer && config->keyboardAddr[0] != '\0';
+  if (!port::armBondedReconnect(config->pick, keyboard ? config->keyboardAddr : config->peerAddr)) {
     say(false, "Bonded reader reconnect was not armed\n");
   }
 }
@@ -295,12 +336,12 @@ void stepLinkNote(const bool entered, const bool acknowledged) {
   in.reading = lastScene.where == Where::Reader;
   in.enabled = config->enabled != 0;
   in.idleStopped = radioIdleStopped.load(std::memory_order_relaxed);
-  in.linked = port::connected();
+  in.linked = linkedFor(lastScene.where);
   in.refused = visit.attempted && readerStartDeferred.load(std::memory_order_relaxed) &&
                !attemptInFlight.load(std::memory_order_acquire);
   in.runningMs = noteRadioUp ? port::nowMs() - noteRadioUpSinceMs : 0;
   in.acknowledged = acknowledged;
-  in.hasBond = config->peerAddr[0] != '\0';
+  in.hasBond = hasBondFor(lastScene.where);
   LinkNote note = nextLinkNote(linkNoteNow.load(std::memory_order_relaxed), in);
   if (visit.manualConnect && in.refused && note == LinkNote::Failed) {
     const Why refused = startRefusal.load(std::memory_order_relaxed);
@@ -373,6 +414,7 @@ void resetForTests() {
   connectRequested = false;
   startRefusal.store(Why::Ok);
   startFromHome.store(false);
+  startFromWriter.store(false);
   heapTracker.fragmentedInRow = 0;
   heapTracker.wanted.store(false);
   visit = Visit{};
@@ -386,6 +428,9 @@ void resetForTests() {
   linkNoteNow.store(LinkNote::None);
   noteRadioUp = false;
   noteRadioUpSinceMs = 0;
+  keyboardLearned = false;
+  lettersSeen = 0;
+  lettersFrom[0] = '\0';
 }
 #endif
 
@@ -418,12 +463,15 @@ bool tick(const Scene& s) {
   const bool reader = s.where == Where::Reader;
   // S3 profile: Home may start the radio too, once its first frame is up and a remote is chosen.
   const bool home = s.where == Where::Home && activeProfile().homeStartLargest != 0;
-  if (!(reader || home) || !config->enabled || s.visit != visit.id) {
+  const bool writer = s.where == Where::Writer;
+  if (!(reader || home || writer) || !config->enabled || s.visit != visit.id) {
     // A build hold belongs to one book visit; the next visit may start the radio again.
     if (s.visit != visit.id) heldForBuild.store(false, std::memory_order_relaxed);
     visit.attempted = false;
     visit.reconnectArmed = false;
     visit.manualConnect = false;
+    visit.keysDrained = false;
+    visit.linkFreed = false;
     router = Router();  // the settings screen may have changed the tables meanwhile
     visit.retryAtMs = 0;
     visit.retries = 0;
@@ -464,9 +512,9 @@ bool tick(const Scene& s) {
     idleClockRunning = false;
     detail::suspend(0);
   } else {
-    if (reader && visit.attempted && readerStartDeferred.load(std::memory_order_relaxed) && !port::running() &&
-        !attemptInFlight.load(std::memory_order_acquire) && !radioIdleStopped.load(std::memory_order_relaxed) &&
-        visit.retries < kRetryLimit) {
+    if ((reader || writer) && visit.attempted && readerStartDeferred.load(std::memory_order_relaxed) &&
+        !port::running() && !attemptInFlight.load(std::memory_order_acquire) &&
+        !radioIdleStopped.load(std::memory_order_relaxed) && visit.retries < kRetryLimit) {
       if (visit.retryAtMs == 0) {
         visit.retryAtMs = port::nowMs() + kRetryMs;
       } else if (port::nowMs() >= visit.retryAtMs) {
@@ -487,6 +535,7 @@ bool tick(const Scene& s) {
       visit.attempted = true;
       if (!port::running()) {
         startFromHome.store(home, std::memory_order_relaxed);
+        startFromWriter.store(writer, std::memory_order_relaxed);
         const bool started = detail::startAsync();
         if (!started) readerStartDeferred.store(true, std::memory_order_relaxed);
         if (started) {
@@ -499,7 +548,8 @@ bool tick(const Scene& s) {
     // Nothing connected for long: radio down. Otherwise it keeps the CPU at full speed and a
     // device lying still eats its battery.
     if (!attemptInFlight.load(std::memory_order_acquire) && port::running()) {
-      in.linked = port::connected();
+      // Outside the writer a linked keyboard counts as nothing linked, so the idle stop applies.
+      in.linked = linkedFor(s.where);
       const auto activity = port::connectionActivity();
       const uint32_t now = port::nowMs();
       in.connectionBusy = activity.busy;
@@ -528,6 +578,34 @@ bool tick(const Scene& s) {
       port::poll();
       drainRemote();
     }
+    // The writer takes the decoded keys itself (popKeyboardKey); raw edges are of no use to it.
+    if (writer && !attemptInFlight.load(std::memory_order_acquire) && port::running()) {
+      // The SDK keeps one link and one reconnect plan. A remote linked or armed before the writer
+      // showed (at Home on S3) would keep a known keyboard out: drop both once per visit.
+      if (!visit.linkFreed) {
+        visit.linkFreed = true;
+        if (config->keyboardAddr[0] != '\0' && !(port::connected() && isWriterKeyboard(port::linked().addr))) {
+          port::disconnect();
+        }
+      }
+      // The SDK tries the chosen peer for 120 s after arming and keeps the spent plan, refusing a new
+      // one; disconnect() clears it, so a keyboard that wakes later is still reached.
+      if (visit.reconnectArmed && !port::connected() && !port::connecting() &&
+          port::nowMs() - visit.reconnectArmedAtMs >= kWriterRearmMs) {
+        port::disconnect();
+        visit.reconnectArmed = false;
+      }
+      // The SDK refuses a plan while a link is up.
+      if (!port::connected()) armReconnectOnce();
+      port::poll();
+      if (!visit.keysDrained) {
+        drainRemote();
+        visit.keysDrained = true;
+      }
+      port::RawEdge raw;
+      while (port::popRaw(raw)) {
+      }
+    }
   }
 
   const bool up = reader && port::running() && !attemptInFlight.load(std::memory_order_acquire);
@@ -552,10 +630,10 @@ bool tick(const Scene& s) {
   return acted;
 }
 
-bool beforeScreenChange(const uint32_t endTimeoutMs, const bool nextIsReader) {
-  // Up since Home (S3 profile) and the next screen is a book: the stack stays, so the book does not have to
-  // find 46 KB of internal RAM in the heap its own pages left.
-  if (nextIsReader && activeProfile().homeStartLargest != 0 && config->enabled && port::running() &&
+bool beforeScreenChange(const uint32_t endTimeoutMs, const bool nextUsesRadio) {
+  // Up since Home (S3 profile) and the next screen is a book or the writer: the stack stays, so that
+  // screen does not have to find 46 KB of internal RAM in the heap it left.
+  if (nextUsesRadio && activeProfile().homeStartLargest != 0 && config->enabled && port::running() &&
       !port::stopping() && !attemptInFlight.load(std::memory_order_acquire)) {
     return true;
   }
@@ -690,6 +768,11 @@ bool forget(const char* addr) {
     config->peerName[0] = '\0';
     changed = true;
   }
+  if (isWriterKeyboard(addr)) {
+    config->keyboardAddr[0] = '\0';
+    changed = true;
+  }
+  if (strncmp(lettersFrom, addr, sizeof(lettersFrom)) == 0) lettersSeen = 0;
   return changed;
 }
 
@@ -699,6 +782,47 @@ uint8_t foundCount() { return port::foundCount(); }
 Peer found(const uint8_t index) { return port::found(index); }
 Peer linked() { return port::linked(); }
 bool takeConnectFailure(char* out, const size_t outLen) { return port::takeConnectFailure(out, outLen); }
+
+namespace {
+
+void noteLetter(const uint8_t usage) {
+  const Peer peer = port::linked();
+  if (peer.addr[0] == '\0' || isWriterKeyboard(peer.addr) ||
+      tableFor(config->remotes, config->remoteCount, peer.addr, peer.name) != nullptr) {
+    return;
+  }
+  if (strncmp(lettersFrom, peer.addr, sizeof(lettersFrom)) != 0) {
+    strncpy(lettersFrom, peer.addr, sizeof(lettersFrom) - 1);
+    lettersFrom[sizeof(lettersFrom) - 1] = '\0';
+    lettersSeen = 0;
+  }
+  lettersSeen |= 1u << (usage - kUsageA);
+  if (__builtin_popcount(lettersSeen) < kKeyboardLetters) return;
+  memcpy(config->keyboardAddr, lettersFrom, sizeof(config->keyboardAddr));
+  keyboardLearned = true;
+}
+
+}  // namespace
+
+bool popKeyboardKey(KeyboardKey& key) {
+  if (lastScene.where != Where::Writer || attemptInFlight.load(std::memory_order_acquire) || !port::running()) {
+    return false;
+  }
+  port::KeyPress press;
+  while (port::popKey(press)) {
+    if (!press.pressed || press.keycode == 0) continue;
+    if (press.keycode >= kUsageA && press.keycode <= kUsageZ) noteLetter(press.keycode);
+    key = KeyboardKey{press.keycode, press.mods};
+    return true;
+  }
+  return false;
+}
+
+bool takeKeyboardLearned() {
+  const bool learned = keyboardLearned;
+  keyboardLearned = false;
+  return learned;
+}
 
 bool pollEvent(Event& event) {
   port::KeyPress key;

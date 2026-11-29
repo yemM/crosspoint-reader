@@ -39,9 +39,11 @@ struct Radio {
   std::string name;
   std::vector<bleturner::port::RawEdge> raw;
   std::vector<bleturner::port::KeyPress> keys;
-  // "arm" and "poll", in order.
+  // "arm", "poll" and "disconnect", in order.
   std::vector<std::string> events;
   bool armResult = true;
+  // Like the SDK, an armed plan or a link refuses another arm until disconnect() clears it.
+  bool planArmed = false;
   std::string armedAddr;
   uint8_t armedPick = 255;
   unsigned armCalls = 0;

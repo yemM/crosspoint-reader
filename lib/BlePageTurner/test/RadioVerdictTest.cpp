@@ -61,6 +61,36 @@ TEST(RadioVerdictTest, Table) {
               i.enabled = false;
             }),
        Why::Off},
+      {"idle: writer shown", with(Phase::Idle, [](RadioInputs& i) { i.where = Where::Writer; }), Why::Ok},
+      {"idle: writer skips the book's conditions",
+       with(Phase::Idle,
+            [](RadioInputs& i) {
+              i.where = Where::Writer;
+              i.bookIndexing = true;
+              i.idleStopped = true;
+            }),
+       Why::Ok},
+      {"idle: writer not painted yet",
+       with(Phase::Idle,
+            [](RadioInputs& i) {
+              i.where = Where::Writer;
+              i.pageShown = false;
+            }),
+       Why::PageNotShown},
+      {"idle: writer without a keyboard",
+       with(Phase::Idle,
+            [](RadioInputs& i) {
+              i.where = Where::Writer;
+              i.hasBond = false;
+            }),
+       Why::NoBond},
+      {"idle: writer turned off",
+       with(Phase::Idle,
+            [](RadioInputs& i) {
+              i.where = Where::Writer;
+              i.enabled = false;
+            }),
+       Why::Off},
       {"idle: pairing screen, card busy",
        with(Phase::Idle,
             [](RadioInputs& i) {
@@ -99,6 +129,21 @@ TEST(RadioVerdictTest, Table) {
               i.heap = {0, 0};
             }),
        Why::StorageBusy},
+      {"start: writer short of heap never asks for a restart",
+       with(Phase::BeforeStart,
+            [](RadioInputs& i) {
+              i.where = Where::Writer;
+              i.heap = {kStartFreeBytes, kMinimumLargestBlockBytes - 1};
+            }),
+       Why::HeapLow},
+      {"start: writer with room", with(Phase::BeforeStart, [](RadioInputs& i) { i.where = Where::Writer; }), Why::Ok},
+      {"just started: writer left without a block",
+       with(Phase::JustStarted,
+            [](RadioInputs& i) {
+              i.where = Where::Writer;
+              i.heap = {kStartFreeBytes, kMinimumLargestBlockBytes - 1};
+            }),
+       Why::HeapLow},
       {"start: only heap and card count",
        with(Phase::BeforeStart,
             [](RadioInputs& i) {
@@ -138,6 +183,20 @@ TEST(RadioVerdictTest, Table) {
        Why::Ok},
       {"running: idle long past", with(Phase::Running, [](RadioInputs& i) { i.idleMs = kIdleOffMs * 3; }),
        Why::IdleNoLink},
+      {"running: the writer never idles",
+       with(Phase::Running,
+            [](RadioInputs& i) {
+              i.where = Where::Writer;
+              i.idleMs = kIdleOffMs * 100;
+            }),
+       Why::Ok},
+      {"running: the writer still stops for the card",
+       with(Phase::Running,
+            [](RadioInputs& i) {
+              i.where = Where::Writer;
+              i.storageBusy = true;
+            }),
+       Why::StorageBusy},
       {"running: a linked remote is never idle",
        with(Phase::Running,
             [](RadioInputs& i) {

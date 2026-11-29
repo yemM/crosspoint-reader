@@ -77,11 +77,13 @@ struct RadioInputs {
   bool storageBusy;
   bool heldForBuild;  // beforeChapterBuild() stopped it and afterPaint() has not come yet
   bool idleStopped;   // stopped for idleness and not asked again since
-  bool linked;        // a remote is connected
+  bool linked;        // a remote is connected (outside the writer, the writer's keyboard does not count)
   uint32_t idleMs;    // since a remote was last connected (or the radio came up)
   Heap heap;
   bool connectionBusy = false;
-  bool hasBond = false;  // a remote has been chosen (Config::peerAddr): a book or Home starts the radio only for one
+  // A remote has been chosen (Config::peerAddr): a book or Home starts the radio only for one. The
+  // writer's keyboard counts only in the writer.
+  bool hasBond = false;
 };
 
 // The ONE answer to "may the radio be on now". Everything that starts, keeps or stops the
@@ -99,6 +101,11 @@ constexpr Why radioVerdict(const RadioInputs& in, const Profile& profile = activ
         if (profile.homeStartLargest == 0 || !in.hasBond) return Why::NotReading;
         if (!in.pageShown) return Why::PageNotShown;
         return in.idleStopped ? Why::IdleNoLink : Why::Ok;
+      }
+      // The writer asks for the radio as soon as it shows: the keyboard is its main input.
+      if (in.where == Where::Writer) {
+        if (!in.hasBond) return Why::NoBond;
+        return in.pageShown ? Why::Ok : Why::PageNotShown;
       }
       if (in.where != Where::Reader) return Why::NotReading;
       if (!in.hasBond) return Why::NoBond;
@@ -118,6 +125,8 @@ constexpr Why radioVerdict(const RadioInputs& in, const Profile& profile = activ
       if (in.where == Where::Home) {
         return stackFits && in.heap.largestBlock >= profile.homeStartLargest ? Why::Ok : Why::HeapLow;
       }
+      // The writer has no book to restart into either.
+      if (in.where == Where::Writer) return stackFits ? Why::Ok : Why::HeapLow;
       if (stackFits) return Why::Ok;
       // Enough bytes in total, but no block the stack can take, or too few to leave the reader's
       // block beside the stack: the same verdict the rollback right after the start gave before
@@ -128,12 +137,16 @@ constexpr Why radioVerdict(const RadioInputs& in, const Profile& profile = activ
       if (in.storageBusy) return Why::StorageBusy;
       // The stack may come up and take the reader's last large block. The check before the start
       // found the bytes, so a stack that leaves no whole block behind split the heap: in pieces.
-      return in.heap.largestBlock >= profile.minimumLargest ? Why::Ok : Why::HeapInPieces;
+      if (in.heap.largestBlock >= profile.minimumLargest) return Why::Ok;
+      return in.where == Where::Writer ? Why::HeapLow : Why::HeapInPieces;
     case Phase::Running:
       if (!in.enabled) return Why::Off;
       if (in.storageBusy) return Why::StorageBusy;
-      // A linked remote is never idle: it sits quiet between two presses for a long time.
-      if (!in.linked && !in.connectionBusy && in.idleMs >= kIdleOffMs) return Why::IdleNoLink;
+      // A linked remote is never idle: it sits quiet between two presses for a long time. In the
+      // writer a keyboard that went to sleep reconnects on its next key, so the radio stays up.
+      if (in.where != Where::Writer && !in.linked && !in.connectionBusy && in.idleMs >= kIdleOffMs) {
+        return Why::IdleNoLink;
+      }
       return Why::Ok;
   }
   return Why::Off;
@@ -148,11 +161,11 @@ struct NoteInputs {
   bool reading;  // a book is in front
   bool enabled;
   bool idleStopped;    // the radio is off for idleness: nothing will try to link
-  bool linked;         // a remote is connected
+  bool linked;         // a remote is connected (not the writer's keyboard)
   bool refused;        // this visit's radio start was refused (heap rules, rollback)
   uint32_t runningMs;  // how long the radio has been up without a break in this visit
   bool acknowledged;   // a page turn was applied
-  bool hasBond;        // a remote has been chosen
+  bool hasBond;        // a remote has been chosen (not the writer's keyboard)
 };
 
 // The ONE answer to "what does the status bar say about the remote now".

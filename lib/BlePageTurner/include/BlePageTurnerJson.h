@@ -7,8 +7,8 @@
 #include "BlePageTurner.h"
 
 // The page turner's settings in the host's settings.json, under the keys blePageTurnerEnabled,
-// blePick, blePeerAddr, blePeerName, blePrevKeyUsage, bleNextKeyUsage and bleRemotes (an array of at
-// most 4 {addr, binds[<= 8]}). Files written before these keys load unchanged. Inline: the
+// blePick, blePeerAddr, blePeerName, blePrevKeyUsage, bleNextKeyUsage, bleRemotes (an array of at
+// most 4 {addr, binds[<= 8]}) and bleKeyboardAddr. Files written before these keys load unchanged. Inline: the
 // host's own settings code is the one caller, and compiled there the JSON helpers inline as
 // they did before this moved into the module.
 namespace bleturner {
@@ -38,6 +38,7 @@ inline void writeJson(const Config& config, JsonDocument& doc) {
         binds.add(config.remotes[i].bindings[j]);
     }
   }
+  if (config.keyboardAddr[0] != '\0') doc["bleKeyboardAddr"] = config.keyboardAddr;
 }
 
 // Returns false when the file has no blePageTurnerEnabled key (written before the page
@@ -66,6 +67,7 @@ inline bool readJson(Config& config, JsonVariantConst doc) {
     }
     config.remotes[config.remoteCount++] = t;
   }
+  detail::copyField(config.keyboardAddr, doc["bleKeyboardAddr"] | "", sizeof(config.keyboardAddr));
   return !doc["blePageTurnerEnabled"].isNull();
 }
 
