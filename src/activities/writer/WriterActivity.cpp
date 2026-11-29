@@ -34,6 +34,10 @@ constexpr int SIDE_PADDING = 24;
 constexpr int TOP_PADDING = 16;
 constexpr int CURSOR_HEIGHT = 2;
 constexpr int TAB_SPACES = 4;
+// The replacement rules: a note in the writer's root folder (WriterBrowserActivity), kept out of its
+// document list by the leading dot.
+constexpr char REPLACEMENTS_PATH[] = "/Ecriture/.config/replacements.md";
+constexpr size_t MAX_REPLACEMENTS_BYTES = 16 * 1024;
 constexpr uint32_t AUTOSAVE_DELAY_MS = 2000;
 // While keys come in, or within this long of the last one, the device stays awake.
 constexpr uint32_t TYPING_AWAKE_MS = 5000;
@@ -68,6 +72,24 @@ uint32_t hashBytes(const void* data, const size_t len, uint32_t hash = 216613626
   return hash;
 }
 
+const char* refusalText(const Replacer::Refusal refusal) {
+  switch (refusal) {
+    case Replacer::Refusal::Empty:
+      return "an empty cell";
+    case Replacer::Refusal::TooLong:
+      return "over 16 bytes";
+    case Replacer::Refusal::NotUtf8:
+      return "not UTF-8";
+    case Replacer::Refusal::Duplicate:
+      return "a sequence already listed";
+    case Replacer::Refusal::TooMany:
+      return "over 64 rules";
+    case Replacer::Refusal::None:
+      break;
+  }
+  return "";
+}
+
 bool sameLetter(const uint32_t codepoint, const char lower) {
   return codepoint == static_cast<uint32_t>(lower) || codepoint == static_cast<uint32_t>(lower - 'a' + 'A');
 }
@@ -83,6 +105,7 @@ WriterActivity::WriterActivity(GfxRenderer& renderer, MappedInputManager& mapped
 void WriterActivity::onEnter() {
   Activity::onEnter();
   loaded = load();
+  if (loaded) loadReplacements();
   {
     RenderLock lock(*this);
     // Each key refreshes only its rows, with the panel's typing waveform where it has one.
@@ -168,6 +191,50 @@ bool WriterActivity::load() {
   }
   countWords();
   return true;
+}
+
+void WriterActivity::loadReplacements() {
+  replacer.clear();
+  HalFile file;
+  if (!Storage.exists(REPLACEMENTS_PATH) || !Storage.openFileForRead("WRT", REPLACEMENTS_PATH, file)) {
+    replacer.useDefaults();
+    LOG_INF("WRT", "No replacement note, %zu default rules", replacer.count());
+    return;
+  }
+  char chunk[128];
+  // A longer line keeps its start, which holds a rule's two cells.
+  char line[256];
+  size_t lineLen = 0;
+  int lineNumber = 0;
+  auto addLine = [&]() {
+    ++lineNumber;
+    const Replacer::Refusal refusal = replacer.addLine(line, lineLen);
+    if (refusal != Replacer::Refusal::None) {
+      LOG_ERR("WRT", "Replacement on line %d ignored: %s", lineNumber, refusalText(refusal));
+    }
+    lineLen = 0;
+  };
+  size_t total = 0;
+  int got;
+  // A rules note is small; past this the rest is not read, so opening a document stays quick.
+  while (total < MAX_REPLACEMENTS_BYTES && (got = file.read(chunk, sizeof(chunk))) > 0) {
+    total += static_cast<size_t>(got);
+    for (int i = 0; i < got; ++i) {
+      if (chunk[i] == '\n') {
+        addLine();
+      } else if (lineLen < sizeof(line)) {
+        line[lineLen++] = chunk[i];
+      }
+    }
+  }
+  // A line cut by the size cap could read as a shorter rule: it is dropped.
+  if (total >= MAX_REPLACEMENTS_BYTES) {
+    LOG_ERR("WRT", "Replacement note read up to %zu bytes only", total);
+  } else if (lineLen > 0) {
+    addLine();
+  }
+  file.close();
+  LOG_INF("WRT", "%zu replacement rules", replacer.count());
 }
 
 bool WriterActivity::writeDocument(const std::string& target) {
@@ -381,6 +448,40 @@ void WriterActivity::insertText(const char* text, const size_t len) {
   lastEditMs = millis();
 }
 
+bool WriterActivity::replaceBeforeCursor(const size_t start, const char* text, const size_t len) {
+  // The new text goes in first: if the buffer cannot take it, nothing typed is lost.
+  if (buffer.size() + len > buffer.limit() || !buffer.insert(start, text, len)) return false;
+  buffer.erase(start + len, cursor - start);
+  cursor = start + len;
+  documentFull = false;
+  textShifted = true;
+  dirty = true;
+  lastEditMs = millis();
+  return true;
+}
+
+void WriterActivity::applyReplacement() {
+  if (replacer.count() == 0) return;
+  char tail[Replacer::MAX_BYTES];
+  const size_t tailStart = cursor > sizeof(tail) ? cursor - sizeof(tail) : 0;
+  const size_t tailLen = buffer.copy(tailStart, cursor - tailStart, tail);
+  const Replacer::Rule* rule = replacer.match(tail, tailLen);
+  // No rule, or one that keeps the text as typed (----).
+  if (rule == nullptr || (rule->toLen == rule->fromLen && memcmp(rule->to, rule->from, rule->fromLen) == 0)) return;
+  const size_t start = cursor - rule->fromLen;
+  if (!replaceBeforeCursor(start, rule->to, rule->toLen)) return;
+  replacementUndo.start = start;
+  replacementUndo.len = rule->toLen;
+  replacementUndo.typedLen = rule->fromLen;
+  memcpy(replacementUndo.typed, rule->from, rule->fromLen);
+  replacementUndo.valid = true;
+}
+
+void WriterActivity::undoReplacement() {
+  const ReplacementUndo& undo = replacementUndo;
+  if (cursor == undo.start + undo.len) replaceBeforeCursor(undo.start, undo.typed, undo.typedLen);
+}
+
 void WriterActivity::eraseRange(const size_t from, const size_t to) {
   if (to <= from) return;
   buffer.erase(from, to - from);
@@ -428,6 +529,9 @@ void WriterActivity::pageView(const int direction) {
 }
 
 bool WriterActivity::applyKey(const KeyAction& key) {
+  // Only the key right after a replacement can undo it.
+  const bool undoable = replacementUndo.valid;
+  replacementUndo.valid = false;
   // A dead key that did not combine goes in before whatever this key does.
   if (key.prefix != 0) {
     char utf8[4];
@@ -442,12 +546,17 @@ bool WriterActivity::applyKey(const KeyAction& key) {
           saveRequested = true;
         } else if (sameLetter(key.codepoint, 'r')) {
           cleanRefreshPending = true;
+        } else if (sameLetter(key.codepoint, 'z') && !key.shift && undoable) {
+          undoReplacement();
         }
         break;
       }
       {
         char utf8[4];
+        const size_t before = cursor;
         insertText(utf8, static_cast<size_t>(utf8AppendCodepoint(utf8, key.codepoint) - utf8));
+        // Only a character that went in can end a sequence.
+        if (cursor != before) applyReplacement();
       }
       break;
     case EditKey::Enter:
@@ -597,6 +706,8 @@ void WriterActivity::loop() {
     // A page or document jump that brings a new screenful gets the clean refresh: the short typing
     // waveform leaves it unreadable.
     if (cleanAsked || (screenJump && viewTop != shownTop)) cleanRefreshPending = true;
+    // Confirm comes between a replacement and Cmd+Z like any key would.
+    if (cleanAsked) replacementUndo.valid = false;
   }
 
   // Saving reads the buffer only, on this task, so it runs outside the render lock.

@@ -141,9 +141,9 @@ L'hôte BLE du SDK fournit, pour chaque frappe, `keycode` (code HID brut) et `mo
 
 - La règle s'applique **quand on tape le dernier caractère de la séquence**. La plus longue séquence qui correspond gagne.
 - Cmd+Z juste après un remplacement le défait (on récupère `--`).
-- Limites : 64 règles, 16 octets par séquence.
+- Limites : 64 règles, 16 octets par séquence et par remplacement.
 - Une règle invalide est ignorée et signalée par une ligne dans le journal série.
-- Les règles par défaut, s'il n'y a pas de fichier, sont `--` et `...`.
+- Les règles par défaut, s'il n'y a pas de fichier, sont `--` et `...`, plus `—-` → `---` et `----` → `----` pour que les suites de tirets (frontmatter, séparateur de tableau) restent telles que tapées.
 
 ### 5.5 Sauvegarde : aucune perte possible
 
@@ -366,6 +366,7 @@ Ce qui est en place :
   - La sauvegarde automatique se fait 2 s après la dernière frappe, par écriture atomique.
   - Après un échec de sauvegarde, un nouvel essai a lieu toutes les 10 s.
   - Retour refuse de quitter tant que le texte n'est pas sauvegardé ; un second appui sur Retour dans les 5 s quitte quand même.
+  - Remplacements automatiques (`lib/TextEdit/Replacer`) : la note `/Ecriture/.config/replacements.md` est relue à chaque ouverture d'un document (16 premiers Ko ; une ligne coupée à cette limite est ignorée) ; sans note, les règles par défaut du §5.4 s'appliquent. Seules comptent les lignes de tableau sous une ligne de séparation (`|---|---|`) ; la ligne d'en-tête au-dessus est ignorée, et chaque tableau a besoin de sa propre séparation. Les règles sont comparées au texte juste avant le curseur, après chaque caractère tapé (pas après Entrée, Tab ou un effacement) ; on peut donc écrire une règle qui part d'un remplacement, comme `—-` → `---`. Une règle identique des deux côtés et plus longue, comme `----` → `----`, l'emporte sur `--` et laisse le texte tel quel. Des accents graves autour d'une cellule gardent ses espaces et ses caractères Markdown (`` ` ;` ``), `\|` donne une barre verticale. Une ligne dont les deux cellules ne sont que des tirets est lue comme une séparation : mettre la séquence entre accents graves. Une séquence déjà listée garde la première règle. Une règle refusée (cellule vide, séquence ou remplacement de plus de 16 octets, texte qui n'est pas en UTF-8, doublon, au-delà de 64) est signalée dans le journal série avec son numéro de ligne. Le nouveau texte est inséré avant que la séquence soit effacée : il faut donc la place des deux à la fois ; un remplacement qui ne tient pas n'est pas fait, et rien de tapé n'est perdu. Une règle identique des deux côtés ne touche pas au texte. Cmd+Z (sans Shift, gardé pour rétablir) défait le remplacement seulement s'il vient juste avant : toute autre touche, un bouton de page ou Confirmer l'oublie ; l'annulation générale n'existe pas encore.
   - À la sortie, si la sauvegarde échoue, une copie `Titre (recovered N).md` est écrite à côté du fichier.
   - Boutons latéraux : un appui court (au relâchement) agit comme PgUp/PgDn, un appui de 0,7 s comme Cmd+↑/↓ (début ou fin du document), par le même code. Ils suivent le sens des boutons de page du lecteur (`areSidePageButtonsSwapped`, et la disposition « suivant/précédent » qui les inverse). Glisser vers le haut affiche l'écran suivant, vers le bas l'écran précédent. Une page fait défiler la vue d'un écran moins une ligne et le curseur garde sa ligne à l'écran ; si ce bout du document est déjà affiché, seul le curseur va au bout. Ces changements d'écran passent par le rafraîchissement moyen (HALF) : la forme d'onde rapide les rendrait illisibles.
   - La liste répare un `X.md.tmp` resté orphelin, si une sauvegarde a été coupée entre la suppression et le renommage.
@@ -413,6 +414,6 @@ Limites connues, à traiter plus tard :
 - **Clavier et télécommande** : le clavier s'appaire dans les Réglages du « Bluetooth Page Turner », comme une télécommande. Tant qu'il n'est pas enregistré comme clavier (trois lettres tapées), le mode écriture se connecte à l'appareil choisi. Ensuite, on peut appairer une télécommande : les livres utilisent la télécommande, le mode écriture le clavier. Dans un livre, le menu montre la ligne Bluetooth même quand le seul appareil est le clavier.
 - **Création d'un document** : la saisie du titre se fait au clavier à l'écran, ce qui coupe la radio, puis le clavier se reconnecte.
 - **Logique d'édition** : avant la Phase 2 (annuler, sélection, frontmatter), elle doit sortir de `WriterActivity` vers `lib/TextEdit`, pour être testée sur l'ordinateur.
-- **œ** : ce caractère n'existe pas dans « U.S. International – PC ». Dans Obsidian, un plugin remplace « oe » par « œ » : ce sera une règle des remplacements configurables (Phase 2).
+- **œ** : ce caractère n'existe pas dans « U.S. International – PC ». Dans Obsidian, un plugin remplace « oe » par « œ ». Ici, ce sont des règles de remplacement sur des mots précis (cœur, œuvre…), car « oe » seul casserait « coexister » ou « moelle ».
 - **Phase 4 (synchro)** : la réparation des `X.md.tmp` orphelins n'a lieu qu'au rechargement de la liste. Le WebDAV devra masquer les `*.tmp` sous `/Ecriture` ou partager cette réparation, et les copies `(recovered N).md` remonteront dans le coffre comme des documents ordinaires.
 

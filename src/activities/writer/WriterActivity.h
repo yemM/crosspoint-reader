@@ -1,6 +1,7 @@
 #pragma once
 
 #include <KeyLayout.h>
+#include <Replacer.h>
 #include <TextBuffer.h>
 
 #include <cstdint>
@@ -34,6 +35,8 @@ class WriterActivity final : public Activity {
   static constexpr int MAX_KEYS_PER_PASS = 16;
 
   bool load();
+  // Reads the replacement rules from their note; the defaults when it is missing or cannot be opened.
+  void loadReplacements();
   bool save();
   // Writes the whole text to target, with the file's line ends.
   bool writeDocument(const std::string& target);
@@ -43,6 +46,13 @@ class WriterActivity final : public Activity {
   // True when the key jumps to another screenful (a page, the document's start or end).
   bool applyKey(const KeyAction& key);
   void insertText(const char* text, size_t len);
+  // After a typed character: replaces the sequence it ends, when a rule has one.
+  void applyReplacement();
+  // Cmd+Z right after a replacement: puts back what was typed.
+  void undoReplacement();
+  // Puts text in place of [start, cursor) and leaves the cursor after it. The text goes in before the
+  // old bytes go out, so it needs room for both; false, with the buffer unchanged, when it lacks it.
+  bool replaceBeforeCursor(size_t start, const char* text, size_t len);
   void eraseRange(size_t from, size_t to);
   void moveVertical(int lines);
   // Pages the view one screen less a line, the cursor keeping its row on screen.
@@ -68,6 +78,17 @@ class WriterActivity final : public Activity {
   const std::string path;
   TextBuffer buffer;
   KeyLayout& keyLayout;
+  Replacer replacer;
+  // The replacement just made; valid until the next key or button. A stopgap until a general undo
+  // stack replaces it.
+  struct ReplacementUndo {
+    size_t start = 0;
+    uint8_t len = 0;
+    uint8_t typedLen = 0;
+    char typed[Replacer::MAX_BYTES] = {};
+    bool valid = false;
+  };
+  ReplacementUndo replacementUndo;
   bool loaded = false;
   bool tooLarge = false;
   // The file used "\r\n" line ends: they are read as '\n' and written back as they were.
