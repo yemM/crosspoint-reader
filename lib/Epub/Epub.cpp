@@ -976,8 +976,12 @@ bool Epub::generateThumbBmpFromSource(int height) {
   if (Storage.exists(getThumbBmpPath(height).c_str())) return true;
   if (Txt::isTxtOrMd(filepath)) {
     std::string companionCover = Txt::findCompanionCoverImage(filepath);
-    if (companionCover.empty()) return false;
     setupCacheDir();
+    if (companionCover.empty()) {
+      // No image beside the file: mark "no cover", as for an EPUB without one, so callers stop retrying.
+      writeNoCoverMarker(height);
+      return false;
+    }
     return generateThumbBmpForCover(height, companionCover);
   }
   // Parser input and metadata outlive parsing but exceed the small task stack budget.
