@@ -701,6 +701,102 @@ TEST_F(TickTest, WriterRearmsTheReconnectBeforeTheSdkWindowCloses) {
   EXPECT_EQ(radio().armCalls, 2u) << "a linked keyboard needs no scan";
 }
 
+TEST_F(TickTest, WriterDialsAgainAtOnceWhenTheKeyboardWasSilent) {
+  pass(writing());
+  pass(writing());
+  ASSERT_EQ(radio().armCalls, 1u);
+  radio().connecting = true;
+  pass(writing());
+  radio().now += 8000;  // the SDK's connect timeout
+  radio().connecting = false;
+  pass(writing());
+  EXPECT_EQ(radio().armCalls, 1u) << "the SDK's task may still be leaving the attempt";
+  pass(writing());
+  EXPECT_EQ(radio().armCalls, 2u) << "no 4 s wait before the next attempt";
+  ASSERT_GE(radio().events.size(), 3u);
+  EXPECT_EQ(radio().events[radio().events.size() - 3], "disconnect");
+  EXPECT_EQ(radio().events[radio().events.size() - 2], "arm");
+  EXPECT_TRUE(radio().planArmed);
+}
+
+TEST_F(TickTest, WriterKeepsTheSdkWaitAfterAQuickFailure) {
+  pass(writing());
+  pass(writing());
+  radio().connecting = true;
+  pass(writing());
+  radio().now += 1500;  // the link came up and pairing failed
+  radio().connecting = false;
+  pass(writing());
+  pass(writing());
+  EXPECT_EQ(radio().armCalls, 1u);
+  for (const auto& event : radio().events) EXPECT_NE(event, "disconnect");
+  // The SDK's plan dials again after its wait, and that attempt is timed on its own.
+  radio().now += 4000;
+  radio().connecting = true;
+  pass(writing());
+  radio().now += 8000;
+  radio().connecting = false;
+  pass(writing());
+  pass(writing());
+  EXPECT_EQ(radio().armCalls, 2u);
+}
+
+TEST_F(TickTest, WriterDialsAgainAtOnceWhenTheLinkDrops) {
+  pass(writing());
+  pass(writing());
+  link("Corne");
+  pass(writing());
+  radio().now += 1800000;
+  pass(writing());
+  EXPECT_EQ(radio().armCalls, 1u) << "a linked keyboard needs no plan";
+  radio().connected = false;  // the keyboard went to sleep
+  pass(writing());
+  pass(writing());
+  EXPECT_EQ(radio().armCalls, 2u);
+  EXPECT_TRUE(radio().planArmed);
+  pass(writing());
+  pass(writing());
+  EXPECT_EQ(radio().armCalls, 2u) << "once per drop";
+}
+
+TEST_F(TickTest, WriterKeepsALinkThatCameUpBetweenItsReads) {
+  pass(writing());
+  pass(writing());
+  radio().connecting = true;
+  pass(writing());
+  radio().now += 7000;  // the keyboard answered late in the attempt
+  radio().connecting = false;
+  pass(writing());  // the SDK cleared connecting before it set connected
+  link("Corne");
+  pass(writing());
+  pass(writing());
+  EXPECT_TRUE(radio().connected);
+  for (const auto& event : radio().events) EXPECT_NE(event, "disconnect");
+}
+
+TEST_F(TickTest, WriterAsksAgainSoonForAPlanTheSdkRefused) {
+  pass(writing());
+  pass(writing());
+  radio().connecting = true;
+  pass(writing());
+  radio().now += 8000;
+  radio().connecting = false;
+  radio().armRefusals = 1;
+  pass(writing());
+  pass(writing());
+  ASSERT_EQ(radio().armCalls, 2u);
+  EXPECT_FALSE(radio().planArmed);
+  radio().now += 999;
+  pass(writing());
+  pass(writing());
+  EXPECT_EQ(radio().armCalls, 2u);
+  radio().now += 1;
+  pass(writing());
+  pass(writing());
+  EXPECT_EQ(radio().armCalls, 3u) << "not 100 s later";
+  EXPECT_TRUE(radio().planArmed);
+}
+
 TEST_F(TickTest, WriterRecordsTheDeviceThatTypesThreeLettersAsItsKeyboard) {
   pass(writing());
   pass(writing());

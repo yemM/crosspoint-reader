@@ -35,6 +35,10 @@ constexpr uint8_t kRetryLimit = 6;
 constexpr uint32_t kBuildReleaseTimeoutMs = 3000;
 // Inside the SDK's 120 s bonded-reconnect window, so the writer re-arms before it closes.
 constexpr uint32_t kWriterRearmMs = 100000;
+// An attempt that dialled this long has likely hit the SDK's 8 s connect timeout: nothing answered.
+constexpr uint32_t kWriterSilentDialMs = 6000;
+// The writer asks again this soon after the SDK refused its plan.
+constexpr uint32_t kWriterArmRetryMs = 1000;
 // HID usages a to z. A device without a button table that types this many different ones in the
 // writer is a keyboard: some page turners send a code or two in this range.
 constexpr uint8_t kUsageA = 0x04;
@@ -72,6 +76,11 @@ struct Visit {
   bool keysDrained = false;
   // The writer dropped a link or plan left from before it showed.
   bool linkFreed = false;
+  // The writer saw the current attempt dial, or its link up, then the radio idle once (reconnect timing).
+  bool dialing = false;
+  bool linkSeen = false;
+  bool idleSeen = false;
+  uint32_t dialStartMs = 0;
   uint32_t reconnectArmedAtMs = 0;
   uint32_t retryAtMs = 0;
   uint8_t retries = 0;
@@ -267,16 +276,18 @@ void drainRemote() {
   }
 }
 
-// Once per visit: the SDK finds a bonded remote again only after this.
-void armReconnectOnce() {
-  if (visit.reconnectArmed || port::stopping()) return;
+// Once per visit: the SDK finds a bonded remote again only after this. False when the SDK refused it.
+bool armReconnectOnce() {
+  if (visit.reconnectArmed || port::stopping()) return true;
   visit.reconnectArmed = true;
   visit.reconnectArmedAtMs = port::nowMs();
   // The writer looks for its keyboard once one is known, even when a page turner is the chosen remote.
   const bool keyboard = lastScene.where == Where::Writer && config->keyboardAddr[0] != '\0';
   if (!port::armBondedReconnect(config->pick, keyboard ? config->keyboardAddr : config->peerAddr)) {
     say(false, "Bonded reader reconnect was not armed\n");
+    return false;
   }
+  return true;
 }
 
 bool serveReader() {
@@ -472,6 +483,9 @@ bool tick(const Scene& s) {
     visit.manualConnect = false;
     visit.keysDrained = false;
     visit.linkFreed = false;
+    visit.dialing = false;
+    visit.linkSeen = false;
+    visit.idleSeen = false;
     router = Router();  // the settings screen may have changed the tables meanwhile
     visit.retryAtMs = 0;
     visit.retries = 0;
@@ -588,15 +602,37 @@ bool tick(const Scene& s) {
           port::disconnect();
         }
       }
-      // The SDK tries the chosen peer for 120 s after arming and keeps the spent plan, refusing a new
-      // one; disconnect() clears it, so a keyboard that wakes later is still reached.
-      if (visit.reconnectArmed && !port::connected() && !port::connecting() &&
-          port::nowMs() - visit.reconnectArmedAtMs >= kWriterRearmMs) {
-        port::disconnect();
-        visit.reconnectArmed = false;
+      // The SDK waits 4 s after each failed attempt, and keeps a spent plan, refusing a new one. A new
+      // plan dials at once, so the writer clears the plan (disconnect) and arms again when an attempt
+      // dialled long enough to have timed out (nothing answered), when the link dropped, and 100 s
+      // after arming. A shorter failure keeps the SDK's wait, so a keyboard that refuses the link is
+      // not hammered. The SDK's task clears its flags one after the other: the radio counts as idle
+      // only on the second pass in a row that sees it idle.
+      const uint32_t now = port::nowMs();
+      if (port::connected()) {
+        visit.linkSeen = true;
+        visit.dialing = false;
+        visit.idleSeen = false;
+      } else if (port::connecting()) {
+        if (!visit.dialing) visit.dialStartMs = now;
+        visit.dialing = true;
+        visit.idleSeen = false;
+      } else if (visit.reconnectArmed && !visit.idleSeen) {
+        visit.idleSeen = true;
+      } else if (visit.reconnectArmed) {
+        const bool silent = visit.dialing && now - visit.dialStartMs >= kWriterSilentDialMs;
+        if (silent || visit.linkSeen || now - visit.reconnectArmedAtMs >= kWriterRearmMs) {
+          port::disconnect();
+          visit.reconnectArmed = false;
+        }
+        visit.dialing = false;
+        visit.linkSeen = false;
+        visit.idleSeen = false;
       }
-      // The SDK refuses a plan while a link is up.
-      if (!port::connected()) armReconnectOnce();
+      // The SDK refuses a plan while a link is up. A refused plan is asked for again soon.
+      if (!port::connected() && !armReconnectOnce()) {
+        visit.reconnectArmedAtMs = now - kWriterRearmMs + kWriterArmRetryMs;
+      }
       port::poll();
       if (!visit.keysDrained) {
         drainRemote();

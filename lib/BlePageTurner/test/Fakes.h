@@ -42,6 +42,8 @@ struct Radio {
   // "arm", "poll" and "disconnect", in order.
   std::vector<std::string> events;
   bool armResult = true;
+  // The next armRefusals arms are refused, as the SDK does while its task is still leaving an attempt.
+  unsigned armRefusals = 0;
   // Like the SDK, an armed plan or a link refuses another arm until disconnect() clears it.
   bool planArmed = false;
   std::string armedAddr;

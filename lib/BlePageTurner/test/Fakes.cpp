@@ -129,6 +129,10 @@ bool armBondedReconnect(uint8_t policy, const char* addr) {
   theRadio.armedPick = policy;
   theRadio.armedAddr = addr;
   theRadio.events.emplace_back("arm");
+  if (theRadio.armRefusals > 0) {
+    --theRadio.armRefusals;
+    return false;
+  }
   if (theRadio.planArmed || theRadio.connected) return false;
   theRadio.planArmed = theRadio.armResult;
   return theRadio.armResult;
