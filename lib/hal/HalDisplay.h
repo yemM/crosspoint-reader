@@ -56,10 +56,11 @@ class HalDisplay {
   // without a windowed path, or without a valid baseline, refresh the whole panel instead.
   void displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen = false);
   // Typing mode: fast refreshes may use a shorter waveform that ghosts more; panels without one
-  // ignore it.
+  // ignore it. The driver may hold extra memory and widen windows meanwhile.
   void setTypingMode(bool enabled);
-  // Clears the ghosting typing mode left in a panel-memory rectangle, without a flash. False when
-  // nothing was refreshed: no such pass, no valid baseline, or inverted output.
+  // Refreshes a panel-memory rectangle to the framebuffer without a flash, re-driving every pixel:
+  // clears typing-mode ghosting, and may bring new content. False when nothing was refreshed: no
+  // such pass, no valid baseline, or inverted output.
   bool settleWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen = false);
   // Non-blocking refresh (shadow-free): starts the panel waveform and returns
   // while the panel refreshes on its own. The framebuffer must stay untouched

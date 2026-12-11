@@ -64,6 +64,8 @@ class WriterActivity final : public Activity {
   size_t visualLineStart(size_t pos);
   // SIZE_MAX when there is no line before/after.
   size_t prevVisualLine(size_t lineStart);
+  // The start of the visual line `count` lines above lineStart, or the document's first line.
+  size_t visualLinesBack(size_t lineStart, int count);
   size_t nextVisualLine(size_t lineStart);
   // The last cursor position of the screen line starting at lineStart.
   size_t visualLineLast(size_t lineStart);

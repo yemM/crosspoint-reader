@@ -399,7 +399,9 @@ void WriterActivity::relayout() {
   viewTop = visualLineStart(std::min(viewTop, buffer.size()));
   const size_t cursorLine = visualLineStart(cursor);
   if (cursorLine < viewTop) {
-    viewTop = cursorLine;
+    // The cursor went above the screen: bring its line two thirds of the way down, so going on
+    // upwards needs no scroll for a while. Each scroll redraws the whole screen.
+    viewTop = visualLinesBack(cursorLine, visibleLines - 1 - visibleLines / 3);
   }
   for (int attempt = 0; attempt < 2; ++attempt) {
     lineCount = 0;
@@ -424,13 +426,17 @@ void WriterActivity::relayout() {
     if (cursorRow >= 0) return;
     // The cursor went below the screen: bring its line to a third of the way down, so the
     // next screenful of typing needs no scroll.
-    viewTop = cursorLine;
-    for (int i = 0; i < visibleLines / 3; ++i) {
-      const size_t prev = prevVisualLine(viewTop);
-      if (prev == SIZE_MAX) break;
-      viewTop = prev;
-    }
+    viewTop = visualLinesBack(cursorLine, visibleLines / 3);
   }
+}
+
+size_t WriterActivity::visualLinesBack(size_t lineStart, const int count) {
+  for (int i = 0; i < count; ++i) {
+    const size_t prev = prevVisualLine(lineStart);
+    if (prev == SIZE_MAX) break;
+    lineStart = prev;
+  }
+  return lineStart;
 }
 
 void WriterActivity::insertText(const char* text, const size_t len) {
@@ -877,10 +883,18 @@ void WriterActivity::render(RenderLock&&) {
     }
     const int changedRows = firstChanged < 0 ? 0 : lastChanged - firstChanged + 1;
     if (changedRows > visibleLines / 2) {
-      renderer.displayBuffer(HalDisplay::FAST_REFRESH);
-      ++fastRefreshes;
-      settleTop = 0;
-      settleBottom = screenHeight;
+      // Most of the screen moved, as in a scroll: the short typing waveform would leave the old
+      // text under the new, so use the settle pass where the panel has one.
+      if (renderer.settleWindow(0, 0, screenWidth, screenHeight)) {
+        ++windowRefreshes;
+        settleTop = 0;
+        settleBottom = 0;
+      } else {
+        renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+        ++fastRefreshes;
+        settleTop = 0;
+        settleBottom = screenHeight;
+      }
     } else {
       // Typing paused (no key waiting, so its latency is kept): re-drive what the typing touched.
       // A status-only change goes with it, one waveform instead of two.
