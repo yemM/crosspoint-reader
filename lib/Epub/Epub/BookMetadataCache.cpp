@@ -9,11 +9,12 @@
 #include <deque>
 #include <mutex>
 #include <optional>
+#include <utility>
 
 #include "FsHelpers.h"
 
 namespace {
-constexpr uint8_t BOOK_CACHE_VERSION = 10;  // v10: ignore ambiguous guide text references
+constexpr uint8_t BOOK_CACHE_VERSION = 11;  // v11: TOC titles stored without soft hyphens
 constexpr char bookBinFile[] = "/book.bin";
 // Build target for buildBookBin(): written in full, then swapped over book.bin with
 // Storage.rename() so a power-loss mid-build can never leave a partially-written
@@ -57,22 +58,6 @@ BookMetadataCache::SpineEntry readSpineEntryFrom(F& file) {
   serialization::readPod(file, entry.cumulativeSize);
   serialization::readPod(file, entry.tocIndex);
   return entry;
-}
-
-// serialization::readString() trusts the on-disk length prefix unconditionally: a torn
-// book.bin (version byte flushed, rest truncated/garbage by a power loss mid-write) can
-// carry an arbitrary length there, and std::string::resize() to that length aborts the
-// process on OOM (bare `new` under -fno-exceptions). Reject any length that would read
-// past the file's actual size instead of trusting it.
-bool readBoundedString(HalFile& file, std::string& out, const size_t fileSize) {
-  uint32_t len;
-  serialization::readPod(file, len);
-  if (static_cast<uint64_t>(file.position()) + len > static_cast<uint64_t>(fileSize)) {
-    return false;
-  }
-  out.resize(len);
-  file.read(&out[0], len);
-  return true;
 }
 
 template <typename F>
@@ -506,9 +491,15 @@ void BookMetadataCache::createTocEntry(const std::string& title, const std::stri
     }
   }
 
+  // Tools that pre-hyphenate a book (Calibre's "Insert soft hyphens") also add U+00AD to the
+  // nav document's titles. A title is drawn as stored, and the fonts draw U+00AD as a hyphen.
+  // Removed before composing, so a base letter and its mark on either side of one still combine.
+  std::string storedTitle = title;
+  for (size_t pos = 0; (pos = storedTitle.find("\xC2\xAD", pos)) != std::string::npos;) storedTitle.erase(pos, 2);
   // Compose the title to NFC at index time so the cache stores precomposed glyphs;
   // device fonts have no combining-mark positioning, so NFD titles render broken.
-  const TocEntry entry(utf8ComposeNfc(title), href, anchor, level, spineIndex);
+  storedTitle = utf8ComposeNfc(storedTitle);
+  const TocEntry entry(std::move(storedTitle), href, anchor, level, spineIndex);
   if (passOut) {
     writeTocEntryTo(*passOut, entry);
   } else {
@@ -520,62 +511,52 @@ void BookMetadataCache::createTocEntry(const std::string& title, const std::stri
 /* ============= READING / LOADING FUNCTIONS ================ */
 
 bool BookMetadataCache::load() {
+  loaded = false;
   if (!Storage.openFileForRead("BMC", cachePath + bookBinFile, bookFile)) {
     return false;
   }
 
-  const size_t fileSize = bookFile.fileSize();
-
-  uint8_t version;
-  serialization::readPod(bookFile, version);
-  if (version != BOOK_CACHE_VERSION) {
+  const auto rejectCache = [&] {
+    // Explicit close() required: member variable persists beyond function scope
+    bookFile.close();
+    return false;
+  };
+  uint8_t version = 0;
+  if (!serialization::tryReadPod(bookFile, version) || version != BOOK_CACHE_VERSION) {
     LOG_DBG("BMC", "Cache version mismatch: expected %d, got %d", BOOK_CACHE_VERSION, version);
-    // Explicit close() required: member variable persists beyond function scope
-    bookFile.close();
-    return false;
+    return rejectCache();
   }
 
-  serialization::readPod(bookFile, lutOffset);
-  serialization::readPod(bookFile, spineCount);
-  serialization::readPod(bookFile, tocCount);
-
-  // buildBookBin() only ever stamps a valid version byte after the whole file is written and
-  // renamed into place atomically (see buildBookBin()), so this should be unreachable in
-  // practice. It stays as a defense against caches built before that fix, or corrupted by
-  // other means (e.g. a bad SD sector): reject anything whose LUT wouldn't fit in the actual
-  // file rather than trusting it and reading garbage offsets/counts downstream.
-  constexpr uint32_t headerASize =
-      sizeof(BOOK_CACHE_VERSION) + sizeof(lutOffset) + sizeof(spineCount) + sizeof(tocCount);
-  const uint64_t lutSize = sizeof(uint32_t) * (static_cast<uint64_t>(spineCount) + tocCount);
-  if (lutOffset < headerASize || lutOffset > fileSize || static_cast<uint64_t>(lutOffset) + lutSize > fileSize) {
-    LOG_ERR("BMC", "Cache header inconsistent: lutOffset=%u spineCount=%u tocCount=%u fileSize=%u", lutOffset,
-            spineCount, tocCount, static_cast<unsigned>(fileSize));
-    // Explicit close() required: member variable persists beyond function scope
-    bookFile.close();
-    return false;
-  }
-
-  if (!readBoundedString(bookFile, coreMetadata.title, fileSize) ||
-      !readBoundedString(bookFile, coreMetadata.author, fileSize) ||
-      !readBoundedString(bookFile, coreMetadata.language, fileSize) ||
-      !readBoundedString(bookFile, coreMetadata.coverItemHref, fileSize) ||
-      !readBoundedString(bookFile, coreMetadata.textReferenceHref, fileSize)) {
-    LOG_ERR("BMC", "Cache metadata string truncated");
-    // Explicit close() required: member variable persists beyond function scope
-    bookFile.close();
-    return false;
+  if (!serialization::tryReadPod(bookFile, lutOffset) || !serialization::tryReadPod(bookFile, spineCount) ||
+      !serialization::tryReadPod(bookFile, tocCount) ||
+      !serialization::tryReadString(bookFile, coreMetadata.title, lutOffset) ||
+      !serialization::tryReadString(bookFile, coreMetadata.author, lutOffset) ||
+      !serialization::tryReadString(bookFile, coreMetadata.language, lutOffset) ||
+      !serialization::tryReadString(bookFile, coreMetadata.coverItemHref, lutOffset) ||
+      !serialization::tryReadString(bookFile, coreMetadata.textReferenceHref, lutOffset) ||
+      bookFile.position() != lutOffset) {
+    return rejectCache();
   }
 
   // Spine entries follow the LUTs in index order; keep every SIZE_WINDOW-th cumulative size.
+  const size_t fileSize = bookFile.size();
+  const uint32_t lutSize = (static_cast<uint32_t>(spineCount) + tocCount) * sizeof(uint32_t);
+  if (lutOffset > fileSize || lutSize > fileSize - lutOffset || !bookFile.seek(lutOffset + lutSize)) {
+    return rejectCache();
+  }
   windowStarts.clear();
   bookSize = 0;
   windowFirst = -1;
   windowStarts.reserve((spineCount + SIZE_WINDOW - 1) / SIZE_WINDOW);
-  // lutSize was computed and bounds-checked against fileSize in the header validation above.
-  bookFile.seek(static_cast<size_t>(lutOffset + lutSize));
   for (uint16_t i = 0; i < spineCount; i++) {
     if (i % SIZE_WINDOW == 0) windowStarts.push_back(bookSize);
-    bookSize = readSpineEntry(bookFile).cumulativeSize;
+    uint32_t hrefLen;
+    int16_t tocIndex;
+    if (!serialization::tryReadPod(bookFile, hrefLen) || hrefLen > fileSize - bookFile.position() ||
+        !bookFile.seekCur(hrefLen) || !serialization::tryReadPod(bookFile, bookSize) ||
+        !serialization::tryReadPod(bookFile, tocIndex)) {
+      return rejectCache();
+    }
   }
 
   loaded = true;

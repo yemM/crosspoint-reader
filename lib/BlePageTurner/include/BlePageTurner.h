@@ -236,7 +236,6 @@ void scan(uint32_t durationMs);
 // Pairs (or connects) this remote. It becomes the chosen one only once it links (service()); a
 // pairing that fails leaves the choice as it was.
 bool pair(const char* addr, const char* name);
-void disconnect();
 // Forgets the bond, its button table and, if it was the chosen remote or the writer's keyboard,
 // that record.
 // True when the Config changed (the host saves it).

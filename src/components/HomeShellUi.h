@@ -26,6 +26,8 @@ class HomeShellUi : public UiAppHost {
   // The hero plus a full grid.
   static constexpr int GRID_MAX_BOOKS = 1 + GRID_COLUMNS * GRID_ROWS;
   static_assert(GRID_MAX_BOOKS <= HomeCoverCache::MAX_COVERS);
+  // What the third tab opens; NONE hides it.
+  enum class SlotTab : uint8_t { NONE, PLUGINS, OPDS };
 
   explicit HomeShellUi(GfxRenderer& renderer);
   virtual ~HomeShellUi() = default;
@@ -33,7 +35,7 @@ class HomeShellUi : public UiAppHost {
   // Recent books this home shows, the hero first.
   virtual int maxBooks() const = 0;
 
-  void begin(const std::vector<RecentBook>& books, bool hasOpds, bool hasContinueReading);
+  void begin(const std::vector<RecentBook>& books, SlotTab slotTab, bool hasContinueReading);
   void refreshCoverPaths();
   void setSelection(int selection) { selected = selection; }
   int selectedAction(const MappedInputManager& input);
@@ -89,7 +91,7 @@ class HomeShellUi : public UiAppHost {
   bool thumbHeightChanged = false;
   int pending = -1;
   int progress = -1;
-  bool hasOpds = false;
+  SlotTab slotTab = SlotTab::NONE;
   bool hasContinueReading = false;
   char progressText[12]{};
   // Component styles and interaction tables stay off the render task's stack.

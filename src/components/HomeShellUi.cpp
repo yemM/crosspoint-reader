@@ -25,19 +25,23 @@
 namespace fui = freeink::ui;
 namespace {
 constexpr int COVER_ROW_EXTRA_HEIGHT = 8;
+// The slot height from the last Home visit, so the first draw of the next one
+// already has the cover paths instead of drawing twice.
+int rememberedThumbHeight = 0;
 }  // namespace
 
 HomeShellUi::HomeShellUi(GfxRenderer& renderer) : UiAppHost(renderer), renderer(renderer), coverCache(renderer) {}
 
-void HomeShellUi::begin(const std::vector<RecentBook>& recent, bool opds, bool continuing) {
+void HomeShellUi::begin(const std::vector<RecentBook>& recent, const SlotTab slot, bool continuing) {
   books = &recent;
-  hasOpds = opds;
+  slotTab = slot;
   hasContinueReading = continuing;
   if (!recent.empty()) coverCache.begin();
   resetUi();
   app.on(SELECT, &HomeShellUi::onAction, this);
   app.setScreen(&HomeShellUi::screenFn, this);
   onBegin();
+  thumbHeight = rememberedThumbHeight;
   refreshCoverPaths();
   progress = hasContinueReading && !books->empty() ? loadBookProgress(books->front().path) : -1;
   if (progress >= 0) snprintf(progressText, sizeof(progressText), "%d%%", progress);
@@ -67,6 +71,7 @@ void HomeShellUi::noteThumbHeight(int slotHeight) {
   const int height = std::max(1, slotHeight + 8);
   if (thumbHeight != height) {
     thumbHeight = height;
+    rememberedThumbHeight = height;
     thumbHeightChanged = true;
     refreshCoverPaths();
   }
@@ -293,9 +298,9 @@ void HomeShellUi::drawTabs(UiScreen& screen, fui::Rect rect) {
   static_assert(std::size(ICONS) == std::tuple_size_v<decltype(tabItems)>);
   int count = 0;
   for (int i = 0; i < static_cast<int>(std::size(ICONS)); ++i) {
-    if (i == 2 && !hasOpds) continue;
+    if (i == 2 && slotTab == SlotTab::NONE) continue;
     if (i == 4 && !WRITER_AVAILABLE) continue;
-    tabIcons[count] = ICONS[i];
+    tabIcons[count] = i == 2 && slotTab == SlotTab::OPDS ? BookIcon : ICONS[i];
     auto& tab = tabItems[count];
     tab.value = books->size() + count;
     tab.selected = selected == tab.value;

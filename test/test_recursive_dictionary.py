@@ -142,11 +142,17 @@ struct Renderer {
     preparedStyles = styles;
   }
   int getSpaceWidth(int, EpdFontFamily::Style) const { return 1; }
-  int getLineHeight(int, float) const { return 10; }
+  mutable float lastLineCompression = 0.0f;
+  int getLineHeight(int, float compression) const {
+    lastLineCompression = compression;
+    return static_cast<int>(10.0f * compression + 0.5f);
+  }
 };
 struct Settings {
   bool touchReaderControls = true;
+  float lineCompression = 1.0f;
   int getReaderFontId() const { return 0; }
+  float getReaderLineCompression() const { return lineCompression; }
 } SETTINGS;
 struct MappedInputManager {
   enum class Button { Back };
@@ -389,6 +395,18 @@ int main() {
   assert(cjk.block->words == std::vector<std::string>({"你", "好", "世"}));
   assert(cjk.y == 10 && cjk.block->ranges[0].start == 8 && cjk.block->ranges[1].start == 11);
   view.lookup->selectionPages.clear();
+  SETTINGS.lineCompression = 1.5f;
+  assert(view.prepareDefinition(view.content) && view.buildPlainSelectionPages());
+  assert(view.renderer.lastLineCompression == 1.5f);
+  assert(view.content.linesPerPage == 1 && view.content.totalPages == 7);
+  view.lookup->selectionPages.clear();
+  SETTINGS.lineCompression = 0.6f;
+  assert(view.prepareDefinition(view.content) && view.buildPlainSelectionPages());
+  assert(view.renderer.lastLineCompression == 0.6f);
+  assert(view.content.linesPerPage == 3 && view.content.totalPages == 3);
+  assert(static_cast<const PageLine&>(*view.lookup->selectionPages[0]->elements[1]).y == 6);
+  SETTINGS.lineCompression = 1.0f;
+  view.lookup->selectionPages.clear();
   view.content = {};
   view.content.text = "אחד שני";
   assert(view.prepareDefinition(view.content) && view.buildPlainSelectionPages());
@@ -525,7 +543,8 @@ int main() {
 
 dictionary_source = (ROOT / "src/util/Dictionary.cpp").read_text()
 lookup_methods = "\n".join(block(dictionary_source, name) for name in (
-    "std::string Dictionary::cleanWord", "void Dictionary::stemVariants", "bool Dictionary::lookup"
+    "std::string Dictionary::cleanWord", "void Dictionary::stemVariants",
+    "std::string Dictionary::lowerCased", "bool Dictionary::lookup"
 ))
 lookup_harness = r'''
 #include <algorithm>
@@ -565,11 +584,13 @@ class Dictionary {
   bool hasSyn = false;
   bool htmlDefinitions = false;
   unsigned searches = 0;
+  std::string searchedWord;
   std::unique_ptr<DictEntryList> entryList = std::make_unique<DictEntryList>();
   bool isOpen() const { return true; }
   bool openSession(LookupSession&) { return true; }
-  void locateAll(LookupSession&, const char*, DictEntryList&, bool* readError) {
+  void locateAll(LookupSession&, const char* word, DictEntryList&, bool* readError) {
     ++searches;
+    searchedWord = word;
     if (readError) *readError = false;
   }
   bool locateSynonyms(LookupSession&, const char*, DictEntryList&, bool*) {
@@ -579,12 +600,58 @@ class Dictionary {
   bool readDefinition(DictLocation, std::string&, LookupResult*, bool = false, bool* = nullptr) { return false; }
   static std::string cleanWord(const char*);
   static void stemVariants(const std::string&, std::vector<std::string>&);
+  static std::string lowerCased(const std::string&);
   bool lookup(const char*, std::string&, std::string&, LookupResult*);
 };
 ''' + lookup_methods + r'''
 int main() {
   Dictionary dictionary;
   std::string definition = "unchanged", headword = "unchanged";
+  assert(Dictionary::cleanWord(nullptr).empty());
+  assert(Dictionary::cleanWord("").empty());
+  assert(Dictionary::cleanWord("  “שָׁלוֹם!”  ") == "שלום");
+  assert(Dictionary::cleanWord("שָׁלוֹם!\u05B0") == "שלום");
+  assert(Dictionary::cleanWord("\u0591“שָׁלוֹם”\u05B0") == "שלום");
+  assert(Dictionary::cleanWord("\u05B0「שָׁלוֹם」\u0591") == "שלום");
+  assert(Dictionary::cleanWord("\u0591 !\u05B0").empty());
+  assert(Dictionary::cleanWord("בְּרֵאשִׁ֖ית בָּרָ֣א") == "בראשית ברא");
+  assert(Dictionary::cleanWord("שלום") == "שלום");
+  assert(Dictionary::cleanWord("שָׁלוֹם ABC café e\u0301 日本語 😀") == "שלום abc café e\u0301 日本語 😀");
+  assert(Dictionary::cleanWord("א־ב׀ג׃ד׆ה׳ו״ז") == "א־ב׀ג׃ד׆ה׳ו״ז");
+  assert(Dictionary::cleanWord("\u0591\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7\u05C8\u05C9\uFB1E").empty());
+  assert(Dictionary::cleanWord("א\u05A2ב\u05BAג\u05C5ד\u05C7ה\u05C8ו\u05C9ז\uFB1E") == "אבגדהוז");
+  assert(Dictionary::cleanWord("شَكَّلَ") == "شكّل");
+  assert(Dictionary::cleanWord("شَكَلَ") == "شكل");
+  assert(Dictionary::cleanWord("شَكَّٰلَ") == "شكّل");
+  assert(Dictionary::cleanWord("\u064B\u064C\u064D\u064E\u064F\u0650\u0652\u0670").empty());
+  assert(Dictionary::cleanWord("\u064E“شَكَّلَ!”\u0652") == "شكّل");
+  assert(Dictionary::cleanWord("أ إ آ ا\u0654 ا\u0655 ا\u0653") == "أ إ آ ا\u0654 ا\u0655 ا\u0653");
+  assert(Dictionary::cleanWord("ش\u0656ك\u06E1ل\u08F0") == "ش\u0656ك\u06E1ل\u08F0");
+  for (uint32_t cp = 0x0591; cp <= 0x05BD; ++cp) {
+    std::string pointed = "א";
+    utf8AppendCodepoint(cp, pointed);
+    pointed += "ב";
+    assert(Dictionary::cleanWord(pointed.c_str()) == "אב");
+  }
+  auto hebrewResult = Dictionary::LookupResult::Found;
+  assert(!dictionary.lookup("שָׁלוֹם", definition, headword, &hebrewResult));
+  assert(hebrewResult == Dictionary::LookupResult::NotFound && dictionary.searchedWord == "שלום");
+  auto arabicResult = Dictionary::LookupResult::Found;
+  assert(!dictionary.lookup("شَكَّلَ", definition, headword, &arabicResult));
+  assert(arabicResult == Dictionary::LookupResult::NotFound && dictionary.searchedWord == "شكّل");
+  // Capitals outside ASCII are retried in lowercase; an all-lowercase word is searched once.
+  assert(Dictionary::lowerCased("Θαύμασε Άνθρωπος ΈΉΊΌΎΏ ΪΫ") == "θαύμασε άνθρωπος έήίόύώ ϊϋ");
+  assert(Dictionary::lowerCased("Привет Ёж Їжак Über Łódź Ÿ İ ×") == "привет ёж їжак über łódź ÿ İ ×");
+  assert(Dictionary::lowerCased("Việt ĐƯỜNG Ơn Ẩn Ỹ ẞ ẖ ẛ") == "việt đường ơn ẩn ỹ ß ẖ ẛ");
+  assert(Dictionary::lowerCased("café 日本語 שלום") == "café 日本語 שלום");
+  for (const auto& [word, lowered] : {std::pair{"Θαύμασε", "θαύμασε"}, {"Ξεκίνησαν", "ξεκίνησαν"}, {"Über", "über"}}) {
+    dictionary.searches = 0;
+    assert(!dictionary.lookup(word, definition, headword, nullptr));
+    assert(dictionary.searches == 2 && dictionary.searchedWord == lowered);
+    dictionary.searches = 0;
+    assert(!dictionary.lookup(lowered, definition, headword, nullptr));
+    assert(dictionary.searches == 1 && dictionary.searchedWord == lowered);
+  }
   for (const char* suffix : {"ing", "ed", "ies"}) {
     const std::string phrase = std::string(4096 - std::strlen(suffix), 'a') + suffix;
     auto result = Dictionary::LookupResult::Found;
