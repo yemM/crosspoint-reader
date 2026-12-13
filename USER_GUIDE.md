@@ -141,7 +141,7 @@ On a button-only device:
 - Use **Up/Down** or **Left/Right** to move one row at a time. Hold a direction to move a page at a time.
 - Press **Confirm** to open the selected book.
 - Press **Back** from the book list to focus the tabs. While the tabs are focused, press **Confirm** to switch to the next tab, hold **Confirm** to reverse the sort direction, press **Up** to open Search, or press **Down** to return to the list.
-- Hold **Confirm** on a book to open its options: **Open**, **Description**, **Remove from Recents** (opened books in the Recent view only), **Show groups** (Title and Author views, when no search is active), **Delete** and **Refresh Library**. **Show groups** collapses the list to letter or author groups and keeps the matching group selected. Press **Confirm** to enter a group, or **Back** to restore the exact book and position you came from.
+- Hold **Confirm** on a book to open its options: **Open**, **Description**, **Remove from Recents** (opened books at the top of the Recent view), **Show groups** (Title and Author views, when no search is active), **Delete** and **Refresh Library**. **Show groups** collapses the list to letter or author groups and keeps the matching group selected. Press **Confirm** to enter a group, or **Back** to restore the exact book and position you came from.
 
 On a touch device, tap tabs, books, and the Search icon directly. Tap the active tab again to reverse its sort direction. Swipe up or down to scroll. Long-press a book on any tab to open the same options menu. Choose **Show groups** in a Title or Author view, then tap a group to expand it. Swipe a row sideways to reveal a delete button. Tap the refresh icon in the header to rebuild the index.
 
@@ -210,7 +210,7 @@ Books cannot be removed from your device through Calibre. Use the web interface 
 
 ### 3.6 Settings
 
-Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **Library**, and **Connectivity**. System contains language, keyboard layouts, hidden-file visibility, file-extension visibility, Clock (where available), firmware updates, and About. Library contains Use Book Metadata, Hide New Files in Recent, Clear Read Books from Recent List, Move Finished Books to Read Folder, and Refresh Library. Time to Sleep is under Display; Clear Reading Cache is under Reader. Connectivity contains Wi-Fi, Bluetooth Page Turner, CrossPoint Sync, OPDS, and the Plugins toggle. The options below describe these settings.
+Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **Library**, and **Connectivity**. System contains language, keyboard layouts, hidden-file visibility, file-extension visibility, Clock (where available), firmware updates, and About. Library contains Use Book Metadata, Show Covers in Library, Hide New Files in Recent, Clear Read Books from Recent List, Move Finished Books to Read Folder, and Refresh Library. Time to Sleep is under Display; Clear Reading Cache is under Reader. Connectivity contains Wi-Fi, Bluetooth Page Turner, CrossPoint Sync, OPDS, and the Plugins toggle. The options below describe these settings.
 
 #### 3.6.1 Display
 

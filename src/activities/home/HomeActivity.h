@@ -96,7 +96,8 @@ class HomeActivity final : public Activity {
   bool restoreCoverBuffer();  // Restore frame buffer from stored cover
   void freeCoverBuffer();     // Free the stored cover buffer
   void loadRecentBooks(int maxBooks);
-  // Returns whether a cover-grid book's cover changed (made, or found missing).
+  // Returns whether Home must be drawn again: a cover-grid book's cover changed
+  // (made, or found missing), or the loading popup was shown.
   bool loadRecentCovers(int coverHeight);
   void fillCoverGridFromLibrary();
   void resolveGridCoverPaths();
